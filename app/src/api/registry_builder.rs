@@ -432,8 +432,16 @@ pub fn create_default_registry() -> RpcRegistry {
         Box::pin(async move { system::factory_reset().await })
     });
 
-    registry.register_no_params("getDefaultLogLevel", system::get_default_log_level);
-    registry.register_typed("setDefaultLogLevel", system::set_default_log_level);
+    registry.register_async("getDefaultLogLevel", |_params| {
+        Box::pin(async move { Ok(serde_json::to_value(system::get_default_log_level().await?)?) })
+    });
+    registry.register_async("setDefaultLogLevel", |params| {
+        Box::pin(async move {
+            let p: system::LogLevelParams =
+                serde_json::from_value(params.ok_or(anyhow!("Missing required parameters"))?)?;
+            system::set_default_log_level(p).await
+        })
+    });
     registry.register_typed("emitTestLog", system::emit_test_log);
     registry.register_typed("getRecentLogs", system::get_recent_logs);
     registry.register_async("readScreenText", |params| {
@@ -507,7 +515,9 @@ pub fn create_default_registry() -> RpcRegistry {
             system::set_atx_power_action(p).await
         })
     });
-    registry.register_no_params("getActiveExtension", system::get_active_extension);
+    registry.register_async("getActiveExtension", |_params| {
+        Box::pin(async move { Ok(serde_json::to_value(system::get_active_extension().await?)?) })
+    });
     registry.register_async("setActiveExtension", |params| {
         Box::pin(async move {
             let p: system::ExtensionParams =

@@ -1,9 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, anyhow};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::process::Command;
@@ -90,12 +88,12 @@ pub async fn get_local_version() -> Result<LocalVersionResponse> {
     Ok(LocalVersionResponse { system_version, app_version })
 }
 
-static DEFAULT_LOG_LEVEL: OnceLock<Mutex<String>> = OnceLock::new();
 const VALID_LOG_LEVELS: &[&str] = &["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
 
-pub fn get_default_log_level() -> Result<String> {
-    let cell = DEFAULT_LOG_LEVEL.get_or_init(|| Mutex::new("INFO".to_string()));
-    Ok(cell.lock().clone())
+/// The level saved in the config (`default_log_level`); `main` applies it at
+/// startup unless `RUST_LOG` / `--log-level` asked for something else.
+pub async fn get_default_log_level() -> Result<String> {
+    Ok(crate::config::get_config_manager().get().await.default_log_level)
 }
 
 #[derive(Deserialize)]
@@ -103,17 +101,17 @@ pub struct LogLevelParams {
     pub level: String,
 }
 
-pub fn set_default_log_level(params: LogLevelParams) -> Result<Value> {
+pub async fn set_default_log_level(params: LogLevelParams) -> Result<Value> {
     if !VALID_LOG_LEVELS.contains(&params.level.as_str()) {
         return Err(anyhow!(
             "Invalid log level: {} (must be TRACE, DEBUG, INFO, WARN, or ERROR)",
             params.level
         ));
     }
-    let cell = DEFAULT_LOG_LEVEL.get_or_init(|| Mutex::new("INFO".to_string()));
-    *cell.lock() = params.level.clone();
     crate::observability::set_log_filter(&params.level)?;
-    info!("Default log level set to: {} (applied to live subscriber)", params.level);
+    let level = params.level.clone();
+    crate::config::get_config_manager().update(|cfg| cfg.default_log_level = level).await?;
+    info!("Default log level set to: {} (applied and saved)", params.level);
     Ok(Value::Null)
 }
 
@@ -574,11 +572,10 @@ pub async fn set_atx_power_action(params: AtxPowerActionParams) -> Result<Value>
     Ok(Value::Null)
 }
 
-static ACTIVE_EXTENSION: OnceLock<Mutex<String>> = OnceLock::new();
-
-pub fn get_active_extension() -> Result<String> {
-    let cell = ACTIVE_EXTENSION.get_or_init(|| Mutex::new(String::new()));
-    Ok(cell.lock().clone())
+/// The extension (`atx-power`, `dc-power` or none) lives in the config, so
+/// it survives restarts; `power::set_active_extension` mounts and unmounts.
+pub async fn get_active_extension() -> Result<String> {
+    Ok(crate::power::get_active_extension().await)
 }
 
 #[derive(Deserialize)]
@@ -588,25 +585,7 @@ pub struct ExtensionParams {
 }
 
 pub async fn set_active_extension(params: ExtensionParams) -> Result<Value> {
-    let cell = ACTIVE_EXTENSION.get_or_init(|| Mutex::new(String::new()));
-    let prev = { cell.lock().clone() };
-
-    if prev == crate::power::atx::ATX_EXTENSION_ID && prev != params.extension_id {
-        if let Err(e) = tokio::task::spawn_blocking(crate::power::atx::unmount_atx_control)
-            .await
-            .map_err(|e| anyhow!("join error: {e}"))?
-        {
-            warn!("Failed to unmount ATX control: {}", e);
-        }
-    }
-
-    if params.extension_id == crate::power::atx::ATX_EXTENSION_ID {
-        tokio::task::spawn_blocking(crate::power::atx::mount_atx_control)
-            .await
-            .map_err(|e| anyhow!("join error: {e}"))??;
-    }
-
-    *cell.lock() = params.extension_id.clone();
+    crate::power::set_active_extension(&params.extension_id).await?;
     info!("Active extension set to: {}", params.extension_id);
     Ok(Value::Null)
 }

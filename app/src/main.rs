@@ -127,6 +127,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
     rkvm_core::time_sync::spawn_periodic_resync(tokio::time::Duration::from_secs(3600));
 
     config::init_config().await?;
+    apply_saved_log_level(&cli).await;
 
     if let Err(e) = network::init_network(&cli.network.mdns_hostname).await {
         warn!("Failed to apply system hostname: {}", e);
@@ -152,6 +153,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
 
     hw::log_previous_kernel_crashes();
     let _usb = usb::init_usb();
+    rustkvm::power::restore_active_extension().await;
 
     video::init_video_state_updater().await?;
 
@@ -227,4 +229,21 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
     // rather than risk hanging teardown — a half-dead lingering process previously
     // tripped the hardware watchdog on the next launch.
     std::process::exit(0)
+}
+
+/// `setDefaultLogLevel` saves the level in the config; apply it after a
+/// restart unless the command line or `RUST_LOG` chose one.
+async fn apply_saved_log_level(cli: &Cli) {
+    if std::env::var_os("RUST_LOG").is_some() || !cli.logging.log_level.eq_ignore_ascii_case("info")
+    {
+        return;
+    }
+    let saved = config::get_config_manager().get().await.default_log_level;
+    if saved.eq_ignore_ascii_case("info") {
+        return;
+    }
+    match observability::set_log_filter(&saved) {
+        Ok(()) => info!("Applied saved log level {saved}"),
+        Err(e) => warn!("Saved log level {saved:?} not applied: {e}"),
+    }
 }
