@@ -16,14 +16,12 @@ getActiveExtension
 getApiTokenState
 getAudioConfig
 getAutoUpdateState
-getBacklightSettings
 getCloudState
 getDCPowerState
 getDefaultLogLevel
 getDevChannelState
 getDevModeState
 getDeviceID
-getDisplayRotation
 getDisplayState
 getEDID
 getFailsafeMode
@@ -92,7 +90,6 @@ setATXPowerAction
 setActiveExtension
 setAudioConfig
 setAutoUpdateState
-setBacklightSettings
 setCloudState
 setCloudUrl
 setDCPowerState
@@ -100,7 +97,6 @@ setDCRestoreState
 setDefaultLogLevel
 setDevChannelState
 setDevModeState
-setDisplayRotation
 setEDID
 setHostDisplayIdleMode
 setJigglerConfig

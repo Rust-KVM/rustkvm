@@ -186,7 +186,6 @@ fn is_blocked(reason: &str, method: &str) -> bool {
                 | "getHostDisplayIdleMode"
                 | "setHostDisplayIdleMode"
                 | "getVideoLogStatus"
-                | "setDisplayRotation"
                 | "getVideoSleepMode"
                 | "setVideoSleepMode"
                 | "getVideoState"

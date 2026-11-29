@@ -724,22 +724,10 @@ pub async fn get_video_state() -> VideoInputState {
 pub async fn handle_video_state_message(video_state: VideoInputState) {
     *LAST_VIDEO_STATE.write().await = video_state.clone();
     trigger_video_state_update_rpc().await;
-    let _ = crate::hardware::display::request_display_update(true).await;
 }
 
 pub async fn trigger_video_state_update_rpc() {
     let video_state = LAST_VIDEO_STATE.read().await.clone();
     debug!("Triggering video state update: {:?}", video_state);
     crate::api::events::emit(EVENT_VIDEO_INPUT_STATE, video_state).await;
-}
-
-pub async fn write_ctrl_action(action: &str) -> anyhow::Result<()> {
-    use crate::hardware::native::socket::{call_ctrl_action, ctrl_client_connected};
-    if !ctrl_client_connected() {
-        debug!(action, "no native ctrl client attached; skipping control action");
-        return Ok(());
-    }
-    info!("Writing control action: {}", serde_json::json!({ "action": action }));
-    let _ = call_ctrl_action(action, None).await?;
-    Ok(())
 }

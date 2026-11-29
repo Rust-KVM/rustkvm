@@ -53,7 +53,6 @@ rcgen.workspace              = true
 
 # HTTP
 reqwest.workspace            = true
-httpdate.workspace           = true
 
 # Web frameworks
 salvo.workspace              = true
@@ -62,8 +61,6 @@ salvo.workspace              = true
 libc.workspace               = true
 rustix.workspace             = true
 if-addrs.workspace           = true
-mdns-sd.workspace            = true
-macaddr.workspace            = true
 nbd.workspace                = true
 
 # Encoding / Misc

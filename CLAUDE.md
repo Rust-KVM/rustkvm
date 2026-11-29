@@ -37,7 +37,7 @@ Build in WSL2 via the Windows jump host, deploy to the device with SIGTERM + `S9
 - No `unwrap()`/`expect()` in production paths; use `anyhow::Result` and `?`.
 - Never `.to_vec()` a GStreamer mapped buffer; the video path stays zero-copy.
 - Types shared with the frontend live in `rkvm-proto`; do not duplicate them elsewhere.
-- Dependency pins noted in the root `Cargo.toml` are deliberate; see AGENTS.md Gotcha 12 before bumping.
+- Dependency pins noted in the root `Cargo.toml` are deliberate; see AGENTS.md Gotcha 11 before bumping.
 
 The full list of conventions is in AGENTS.md.
 

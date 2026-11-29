@@ -35,33 +35,6 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_typed("setSerialSettings", system::set_serial_settings);
     registry.register_no_params("getSerialSettings", system::get_serial_settings);
 
-    registry.register_async("setDisplayRotation", |params| {
-        Box::pin(async move {
-            let p: media::DisplayRotationParams =
-                serde_json::from_value(params.ok_or(anyhow!("Missing required parameters"))?)?;
-            media::set_display_rotation(p).await
-        })
-    });
-    registry.register_async("getDisplayRotation", |_params| {
-        Box::pin(async move {
-            let v = media::get_display_rotation().await?;
-            Ok(serde_json::to_value(v)?)
-        })
-    });
-    registry.register_async("setBacklightSettings", |params| {
-        Box::pin(async move {
-            let p: media::BacklightSettings =
-                serde_json::from_value(params.ok_or(anyhow!("Missing required parameters"))?)?;
-            media::set_backlight_settings(p).await
-        })
-    });
-    registry.register_async("getBacklightSettings", |_params| {
-        Box::pin(async move {
-            let v = media::get_backlight_settings().await?;
-            Ok(serde_json::to_value(v)?)
-        })
-    });
-
     registry.register_no_params("getStreamQualityFactor", media::get_stream_quality_factor);
     registry.register_typed("setStreamQualityFactor", media::set_stream_quality_factor);
     registry.register_async("getAutoUpdateState", |_params| {

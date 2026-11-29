@@ -9,10 +9,11 @@ use crate::config::types::Config;
 
 const DEFAULT_CONFIG_PATH: &str = "/userdata/rustkvm/config.toml";
 
-/// Top-level key prefix written by an older AI experiment (`ai_enabled`, `ai_model`, ...)
-/// that no longer exists in `Config`. Matching keys are dropped with a warning on load so
-/// the strict `deny_unknown_fields` check still rejects genuine typos.
-const DEPRECATED_KEY_PREFIX: &str = "ai_";
+/// Top-level keys that older builds wrote and `Config` no longer has: the AI experiment
+/// (`ai_enabled`, `ai_model`, ...) and the device LCD settings (`display_rotation`,
+/// `display_max_brightness`, ...; RustKVM boards have no LCD). Matching keys are dropped
+/// with a warning on load so the strict `deny_unknown_fields` check still rejects typos.
+const DEPRECATED_KEY_PREFIXES: &[&str] = &["ai_", "display_"];
 
 pub(crate) async fn write_atomic_secret(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -85,8 +86,11 @@ impl ConfigPersistence {
 
         let mut table = toml::from_str::<toml::Table>(&contents)
             .with_context(|| "Failed to parse TOML configuration")?;
-        let deprecated: Vec<String> =
-            table.keys().filter(|k| k.starts_with(DEPRECATED_KEY_PREFIX)).cloned().collect();
+        let deprecated: Vec<String> = table
+            .keys()
+            .filter(|k| DEPRECATED_KEY_PREFIXES.iter().any(|p| k.starts_with(p)))
+            .cloned()
+            .collect();
         for key in deprecated {
             table.remove(&key);
             warn!(

@@ -117,7 +117,6 @@ impl UsbManager {
                             info!(from = %prev_state, to = %new_state, "USB state changed");
 
                             crate::api::broadcast_usb_state(new_state.clone()).await;
-                            let _ = crate::hardware::display::request_display_update(true).await;
                         }
 
                         let link_up = present && udc_link_up(&new_state);

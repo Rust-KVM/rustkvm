@@ -42,12 +42,7 @@ pub fn Settings(
 ) -> impl IntoView {
     let i = use_i18n();
     let codec = RwSignal::new(String::new());
-    let rotation = RwSignal::new(String::new());
     let layout = RwSignal::new(String::new());
-    let brightness = RwSignal::new(0_i64);
-    // Sent back unchanged: `setBacklightSettings` requires all three fields.
-    let dim_after = RwSignal::new(0_i64);
-    let off_after = RwSignal::new(0_i64);
     let device_id = RwSignal::new(String::new());
     let app_version = RwSignal::new(String::new());
     let sys_version = RwSignal::new(String::new());
@@ -110,21 +105,8 @@ pub fn Settings(
                     }
                 }),
                 Box::pin(async move {
-                    if let Ok(v) = client.call("getDisplayRotation", Value::Null).await {
-                        rotation.set(json_str(&v, "rotation"));
-                    }
-                }),
-                Box::pin(async move {
                     if let Ok(v) = client.call("getKeyboardLayout", Value::Null).await {
                         layout.set(as_string(&v));
-                    }
-                }),
-                Box::pin(async move {
-                    if let Ok(v) = client.call("getBacklightSettings", Value::Null).await {
-                        let num = |k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
-                        brightness.set(num("max_brightness"));
-                        dim_after.set(num("dim_after"));
-                        off_after.set(num("off_after"));
                     }
                 }),
                 Box::pin(async move {
@@ -441,13 +423,6 @@ pub fn Settings(
             codec.set(before)
         });
     };
-    let set_rotation = move |value: &'static str| {
-        let before = rotation.get_untracked();
-        rotation.set(value.to_string());
-        fire_revert(rpc, "setDisplayRotation", json!({ "rotation": value }), move || {
-            rotation.set(before)
-        });
-    };
     let set_layout = move |ev: web_sys::Event| {
         let value = event_target_value(&ev);
         let before = layout.get_untracked();
@@ -455,21 +430,6 @@ pub fn Settings(
         fire_revert(rpc, "setKeyboardLayout", json!({ "layout": value }), move || {
             layout.set(before)
         });
-    };
-    let set_brightness = move |ev: web_sys::Event| {
-        let value: i64 = event_target_value(&ev).parse().unwrap_or(0);
-        let before = brightness.get_untracked();
-        brightness.set(value);
-        fire_revert(
-            rpc,
-            "setBacklightSettings",
-            json!({
-                "max_brightness": value,
-                "dim_after": dim_after.get_untracked(),
-                "off_after": off_after.get_untracked(),
-            }),
-            move || brightness.set(before),
-        );
     };
     let submit_password = move |_| {
         pw_msg.set(String::new());
@@ -521,19 +481,6 @@ pub fn Settings(
                 on:click=move |_| set_codec(value)
             >
                 {move || i.t(zh, en)}
-            </button>
-        }
-    };
-    let rotation_btn = move |value: &'static str| {
-        view! {
-            <button
-                type="button"
-                role="radio"
-                class:on=move || rotation.get() == value
-                aria-checked=move || (rotation.get() == value).to_string()
-                on:click=move |_| set_rotation(value)
-            >
-                {value}"°"
             </button>
         }
     };
@@ -679,21 +626,6 @@ pub fn Settings(
                     </div>
                 </section>
 
-                <section class:off=nav.off("rotation")>
-                    <div class="set-row">
-                        <div>
-                            <h3>{move || i.t("屏幕旋转", "Display rotation")}</h3>
-                            <div class="hint">{move || i.t("被控电脑的屏幕竖着放时使用。", "For a host screen mounted in portrait.")}</div>
-                        </div>
-                        <div class="seg" role="radiogroup" aria-label=move || i.t("屏幕旋转", "Display rotation")>
-                            {rotation_btn("0")}
-                            {rotation_btn("90")}
-                            {rotation_btn("180")}
-                            {rotation_btn("270")}
-                        </div>
-                    </div>
-                </section>
-
                 <section class:off=nav.off("layout")>
                     <div class="set-row">
                         <div>
@@ -729,26 +661,6 @@ pub fn Settings(
                                 on:change=move |ev| send_toggle(rpc, "setJigglerState", jiggler, &ev)
                             />
                         </label>
-                    </div>
-                </section>
-
-                <section class:off=nav.off("brightness")>
-                    <div class="set-row">
-                        <div>
-                            <h3>{move || i.t("设备屏幕亮度", "Device screen brightness")}</h3>
-                            <div class="hint">{move || i.t("仅在设备连接了屏幕时生效。", "Only applies when a screen is attached to the device.")}</div>
-                        </div>
-                        <div class="row">
-                            <input
-                                type="range"
-                                aria-label=move || i.t("设备屏幕亮度", "Device screen brightness")
-                                min="0"
-                                max="255"
-                                prop:value=move || brightness.get().to_string()
-                                on:change=set_brightness
-                            />
-                            <span class="status">{move || format!("{}%", brightness.get() * 100 / 255)}</span>
-                        </div>
                     </div>
                 </section>
 
