@@ -89,6 +89,10 @@ start)
 		sleep 0.1
 	done
 
+	# Capture and sound devices appear during boot; the app copes with
+	# either missing (the video supervisor retries), so this only avoids a
+	# pointless first failure. No fixed sleep: `restart` (deploys) used to
+	# pay 2 s here for nothing.
 	cnt=0
 	while [ $cnt -lt 100 ]; do
 		cnt=$((cnt + 1))
@@ -97,8 +101,6 @@ start)
 		fi
 		sleep 0.1
 	done
-
-	sleep 2
 
 	mkdir -p $LOG_DIR
 
