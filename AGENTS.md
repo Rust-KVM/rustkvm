@@ -78,7 +78,7 @@ RustKVM is a KVM-over-IP RK3588 appliance: a Rust backend (device binary) servin
 | Power           | `app::power::{atx,dc}` (GPIO + sysfs)                           |
 | Auth            | `app::middleware` + `app::web::auth` (noPassword/password, bcrypt, rate-limited login; `Authorization: Bearer` API token for agents, sha256-hashed in config via `config::api_token`) |
 | Cloud           | `app::cloud` (OIDC verifier, WebSocket relay)                   |
-| Hardware        | USB gadget, EDID, display (LVGL), watchdog, jiggler, native     |
+| Hardware        | USB gadget, EDID, watchdog, jiggler, V4L2, CPU tuning           |
 | Logging         | `tracing`                                                       |
 
 ## Module tree
@@ -87,7 +87,7 @@ RustKVM is a KVM-over-IP RK3588 appliance: a Rust backend (device binary) servin
 
 ```
 main.rs                  # CLI → failsafe → tuning → time_sync (+periodic 1h) → config → network (hostname+state monitor)
-                         # → watchdog → tls → prometheus → ctrl socket → webrtc → usb → display → video
+                         # → watchdog → tls → prometheus → webrtc → usb → video
                          # → virtual media restore → jiggler → mqtt → mdns → web/cloud → serve
 lib.rs                   # module roots (see below)
 ├── cli.rs               # Clap arguments
@@ -116,9 +116,7 @@ lib.rs                   # module roots (see below)
                          # and replugs HDMI (HPD pulse) on a receiver relock storm; `restartVideoPipeline` RPC
 ├── hardware/
 │   ├── usb/             # HID (keyboard/mouse), storage (virtual media), gadget, descriptors
-│   ├── native/          # Ctrl socket (SEQPACKET), JSON-RPC bridge
 │   ├── block_device.rs  # NBD-backed virtual-media block device
-│   ├── display.rs       # Backlight + LVGL
 │   ├── edid.rs          # EDID parsing + persistence
 │   ├── hw.rs            # Hardware probe / capability table, watchdog
 │   ├── jiggler.rs       # Mouse jiggler
@@ -323,23 +321,22 @@ ssh root@<device_ip>
 
 1. **Cross-compile only** — MUST use `-Z build-std=std,panic_abort --target aarch64-unknown-linux-gnu`. The `panic_abort` std variant is required because the release profile sets `panic = "abort"`.
 2. **No C toolchain dependency** — EDID ioctls are pure-Rust via `rustix::ioctl` (`hardware/edid.rs`). Do not reintroduce a build script without a genuinely irreducible C dep.
-3. **Config path** — `/userdata/rustkvm/config.toml`. Legacy `config.json` is auto-migrated. Default `local_auth_mode = ""` (empty → frontend setup wizard). Persisted RPC settings: `auto_update_enabled`, `include_pre_release`, `display_rotation`, `display_{max_brightness,dim_after_sec,off_after_sec}`, `network_config.ipv4_mode`. Persisted file: `serialCommandHistory.json`.
+3. **Config path** — `/userdata/rustkvm/config.toml`. Legacy `config.json` is auto-migrated. Default `local_auth_mode = ""` (empty → frontend setup wizard). Persisted RPC settings: `auto_update_enabled`, `include_pre_release`, `network_config.ipv4_mode` (old `ai_*` / `display_*` keys are dropped on load). Persisted file: `serialCommandHistory.json`.
 4. **Auth middleware** — Salvo hoops auto-call `ctrl.call_next()` on return. Do NOT add it manually.
 5. **Error bodies** — Salvo `StatusError` renders empty on 4xx/5xx. Frontend checks status codes, not body.
 6. **TLS certs** at `/tmp/rustkvm/` — not persisted across reboots.
 7. **Device stability** — `killall -9` triggers watchdog reboot. Use `killall` (SIGTERM) except for the redeploy `Text file busy` case.
-8. **Ctrl socket** — `hardware::native::socket::init_ctrl_socket()` MUST be called from `main.rs` after `tls::init()`; otherwise every native bridge call logs `ctrl socket not initialized`. The LVGL companion binary listens on `/var/run/rustkvm_ctrl.sock` (Unix `SEQPACKET`).
-9. **Version reporting** — use `version::built_app_version()` and `version::VersionInfo`. Never hard-code version strings in event payloads.
-10. **Frontend is a separate crate** — `rkvm-web` is workspace-excluded with its own `Cargo.lock`/toolchain. Build it with Trunk first; the app embeds `crates/rkvm-web/dist/` at compile time, so stale/missing `dist/` ships stale UI. The old `client/static` upstream-Go SPA mirror no longer exists.
-11. **Module tree is authoritative** — check `lib.rs` / `mod.rs` before re-adding modules. Do not reintroduce without a real call-site: `hardware::serial`, `fuse`, `hardware::manager`, `hardware::usb::jiggler`, `util`, `web.rs` (→ `web/`), `jsonrpc.rs` (→ `api/`), `app::mdns` (→ `rkvm-net`), `ota/` (→ `version.rs`), `hardware::native::process`, `rkvm_core::lock`, `rkvm_net::mdns::utils`, `signaling` (signaling now lives in `web/webrtc_handlers.rs`), `web/socket.rs` (Socket.IO signaling: no client used it), `webrtc::CURRENT_SESSION` (the current session lives only in `AppState`).
-12. **Conservative dep pins** documented in root `Cargo.toml` (post-`cargo update`):
+8. **Version reporting** — use `version::built_app_version()` and `version::VersionInfo`. Never hard-code version strings in event payloads.
+9. **Frontend is a separate crate** — `rkvm-web` is workspace-excluded with its own `Cargo.lock`/toolchain. Build it with Trunk first; the app embeds `crates/rkvm-web/dist/` at compile time, so stale/missing `dist/` ships stale UI. The old `client/static` upstream-Go SPA mirror no longer exists.
+10. **Module tree is authoritative** — check `lib.rs` / `mod.rs` before re-adding modules. Do not reintroduce without a real call-site: `hardware::serial`, `fuse`, `hardware::manager`, `hardware::usb::jiggler`, `util`, `web.rs` (→ `web/`), `jsonrpc.rs` (→ `api/`), `app::mdns` (→ `rkvm-net`), `ota/` (→ `version.rs`), `hardware::native::process`, `rkvm_core::lock`, `rkvm_net::mdns::utils`, `hardware::display` / `hardware::native` (JetKVM LCD + LVGL ctrl socket: no LCD and no native client on RustKVM boards), `signaling` (signaling now lives in `web/webrtc_handlers.rs`), `web/socket.rs` (Socket.IO signaling: no client used it), `webrtc::CURRENT_SESSION` (the current session lives only in `AppState`).
+11. **Conservative dep pins** documented in root `Cargo.toml` (post-`cargo update`):
     - `reqwest = 0.12.x` (latest 0.12.28) — `0.13` requires TLS-feature migration; `rustls` feature in 0.13 pulls aws-lc-rs (aarch64 cross-compile hazard).
     - `webrtc = 0.17.1` — latest stable; `0.20.0-alpha.1` is alpha-only.
     - `rustls = 0.23.x` (latest 0.23.40) — `0.24.0-dev` is dev-only.
     - `libc = 0.2.x` — `1.0.0` is alpha.
-13. **Internal crates are path deps** (`rkvm-core`, `rkvm-net`, `rkvm-proto`, `rkvm-vision`). When refactoring shared infra, prefer extending these crates over adding `pub mod` to `app/`.
-14. **Zero-copy invariants** — GStreamer→WebRTC path MUST stay zero-copy: `sample.buffer_owned() → into_mapped_buffer_readable() → bytes::Bytes::from_owner(mapped)`. Never `.to_vec()` a GStreamer mapped buffer.
-15. **Reboot semantics** — `reboot` RPC emits `willReboot` event, sleeps 250ms, then calls `/sbin/reboot`. Network ipv4-mode changes also emit `willReboot`.
-16. **Setup wizard** — `Config::default().local_auth_mode = ""`. `/device/status` returns `is_setup: false` → frontend triggers setup.
-17. **librknnrt is loaded at run time** — `rkvm_vision::rknn` `dlopen`s it and looks up every symbol up front, returning an error (never panicking) when one is missing; linking `rknnrt` would make the app fail to start on devices or hosts without it. `rknpu2-sys` is used for its C types only. Two librknnrt 2.5.0 traps: `rknn_dup_context` duplicates running at the same time overwrite each other's outputs (each worker loads its own contexts instead), and the GStreamer capture buffer is uncached, so OCR copies it once into a reused buffer before sampling (the video path itself stays zero-copy).
-18. **No /dev/hidgN fd may stay open across a gadget rebind** — the 6.1 `f_hid` re-runs `init_waitqueue_head`/`cdev_init` on the same `struct f_hidg` at every bind, so a reader still in `poll()` or a later `close()` corrupts kernel lists (`list_del corruption` oops in `hid-kbd-reader`/`hid-writer`, HID dead until reboot, can end in a soft lockup and watchdog reboot). The kernel rebinds by itself when the target detaches: tcpm switches dwc3 to host role (UDC disappears) and back on reattach. `usb::UsbManager::start_polling` therefore calls `Hid::suspend_io` whenever the UDC is `not attached` or gone and `resume_io` when a link is back; the USB emulation toggle does the same around its own unbind/bind. At startup `hw::log_previous_kernel_crashes` logs any pstore crash record.
+12. **Internal crates are path deps** (`rkvm-core`, `rkvm-net`, `rkvm-proto`, `rkvm-vision`). When refactoring shared infra, prefer extending these crates over adding `pub mod` to `app/`.
+13. **Zero-copy invariants** — GStreamer→WebRTC path MUST stay zero-copy: `sample.buffer_owned() → into_mapped_buffer_readable() → bytes::Bytes::from_owner(mapped)`. Never `.to_vec()` a GStreamer mapped buffer.
+14. **Reboot semantics** — `reboot` RPC emits `willReboot` event, sleeps 250ms, then calls `/sbin/reboot`. Network ipv4-mode changes also emit `willReboot`.
+15. **Setup wizard** — `Config::default().local_auth_mode = ""`. `/device/status` returns `is_setup: false` → frontend triggers setup.
+16. **librknnrt is loaded at run time** — `rkvm_vision::rknn` `dlopen`s it and looks up every symbol up front, returning an error (never panicking) when one is missing; linking `rknnrt` would make the app fail to start on devices or hosts without it. `rknpu2-sys` is used for its C types only. Two librknnrt 2.5.0 traps: `rknn_dup_context` duplicates running at the same time overwrite each other's outputs (each worker loads its own contexts instead), and the GStreamer capture buffer is uncached, so OCR copies it once into a reused buffer before sampling (the video path itself stays zero-copy).
+17. **No /dev/hidgN fd may stay open across a gadget rebind** — the 6.1 `f_hid` re-runs `init_waitqueue_head`/`cdev_init` on the same `struct f_hidg` at every bind, so a reader still in `poll()` or a later `close()` corrupts kernel lists (`list_del corruption` oops in `hid-kbd-reader`/`hid-writer`, HID dead until reboot, can end in a soft lockup and watchdog reboot). The kernel rebinds by itself when the target detaches: tcpm switches dwc3 to host role (UDC disappears) and back on reattach. `usb::UsbManager::start_polling` therefore calls `Hid::suspend_io` whenever the UDC is `not attached` or gone and `resume_io` when a link is back; the USB emulation toggle does the same around its own unbind/bind. At startup `hw::log_previous_kernel_crashes` logs any pstore crash record.

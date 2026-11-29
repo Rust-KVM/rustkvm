@@ -227,10 +227,6 @@ pub struct Config {
     pub edid_string: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_extension: Option<String>,
-    pub display_rotation: String,
-    pub display_max_brightness: u8,
-    pub display_dim_after_sec: u32,
-    pub display_off_after_sec: u32,
     pub tls_mode: String,
     #[serde(default = "default_log_level")]
     pub default_log_level: String,
@@ -271,10 +267,6 @@ impl Default for Config {
             keyboard_layout: "us".to_string(),
             edid_string: None,
             active_extension: None,
-            display_rotation: "270".to_string(),
-            display_max_brightness: 64,
-            display_dim_after_sec: 120,
-            display_off_after_sec: 1800,
             tls_mode: String::new(),
             default_log_level: default_log_level(),
             device_id: default_device_id(),
@@ -301,13 +293,6 @@ impl Config {
             if let Err(e) = macro_item.validate() {
                 errors.push(format!("Invalid macro {}: {}", i + 1, e));
             }
-        }
-
-        if !["0", "90", "180", "270"].contains(&self.display_rotation.as_str()) {
-            errors.push(format!(
-                "Invalid display rotation '{}', must be 0/90/180/270",
-                self.display_rotation
-            ));
         }
 
         if !["", "self-signed", "custom"].contains(&self.tls_mode.as_str()) {

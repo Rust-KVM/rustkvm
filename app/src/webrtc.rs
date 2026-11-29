@@ -447,20 +447,6 @@ pub async fn trigger_usb_state_update() {
     crate::api::events::emit("usbStateChanged", params).await;
 }
 
-pub async fn on_first_session_connected() {
-    info!("First WebRTC session connected - starting video");
-    if let Err(e) = video::write_ctrl_action("start_video").await {
-        warn!("Failed to write start_video action: {}", e);
-    }
-}
-
-pub async fn on_last_session_disconnected() {
-    info!("Last WebRTC session disconnected - stopping video");
-    if let Err(e) = video::write_ctrl_action("stop_video").await {
-        warn!("Failed to write stop_video action: {}", e);
-    }
-}
-
 pub async fn on_active_sessions_changed() {
     let count = get_active_session_count();
     info!("Active sessions count changed to: {}", count);
@@ -493,9 +479,7 @@ async fn on_last_session_closed() {
 }
 
 pub async fn increment_session_counter() {
-    if SESSION_COUNTER.fetch_add(1, Ordering::AcqRel) == 0 {
-        on_first_session_connected().await;
-    }
+    SESSION_COUNTER.fetch_add(1, Ordering::AcqRel);
     on_active_sessions_changed().await;
 }
 
@@ -513,9 +497,6 @@ pub async fn decrement_session_counter() -> u32 {
             Ok(_) => break,
             Err(current) => previous = current,
         }
-    }
-    if previous <= 1 {
-        on_last_session_disconnected().await;
     }
     on_active_sessions_changed().await;
     previous.saturating_sub(1)

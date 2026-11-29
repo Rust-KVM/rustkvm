@@ -60,8 +60,6 @@ pub async fn validate_hardware_paths() -> Vec<String> {
     let critical_paths: &[(&str, &str)] = &[
         ("/dev/video0", "Video capture device"),
         ("/dev/video1", "Secondary video capture device"),
-        ("/sys/class/backlight/backlight/brightness", "Backlight brightness control"),
-        ("/sys/class/backlight/backlight/max_brightness", "Backlight max brightness"),
         ("/sys/class/gpio", "GPIO sysfs interface"),
         ("/sys/class/udc", "USB Device Controller sysfs"),
         ("/sys/bus/platform/drivers/dwc3", "DWC3 USB driver"),

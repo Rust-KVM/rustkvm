@@ -33,6 +33,25 @@ async fn deprecated_ai_group_is_ignored() {
 }
 
 #[tokio::test]
+async fn deprecated_lcd_settings_are_ignored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let extra = "display_rotation = \"270\"\ndisplay_max_brightness = 64\ndisplay_dim_after_sec = 120\ndisplay_off_after_sec = 1800";
+    let persistence = write_config(dir.path(), extra).await;
+    let loaded = persistence.load().await.expect("display_* keys must not fail load");
+
+    persistence.save(&loaded).await.expect("save");
+    let rewritten = std::fs::read_to_string(persistence.path()).expect("read back");
+    for key in [
+        "display_rotation",
+        "display_max_brightness",
+        "display_dim_after_sec",
+        "display_off_after_sec",
+    ] {
+        assert!(!rewritten.contains(key), "{key} survived save");
+    }
+}
+
+#[tokio::test]
 async fn unknown_fields_are_still_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let persistence = write_config(dir.path(), "bogus_field = 1").await;
