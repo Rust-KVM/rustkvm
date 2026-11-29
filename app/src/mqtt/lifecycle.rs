@@ -122,7 +122,7 @@ async fn start_periodic_status_updates(interval: Duration) {
             mgr.publish_json(&mgr.topic(&["status"]), &MqttStatusPayload { online: true }, true)
                 .await;
 
-            let active_ext = get_active_extension();
+            let active_ext = get_active_extension().await;
             match active_ext.as_str() {
                 "atx-power" => {
                     let state = get_current_atx_state();

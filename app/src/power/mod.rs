@@ -7,5 +7,6 @@ pub use atx::{
 };
 pub use dc::{
     DcPowerState, get_active_extension, get_dc_power_state, get_dc_restore_state, mount_dc_control,
-    set_active_extension, set_dc_power_state, set_dc_restore_state, unmount_dc_control,
+    restore_active_extension, set_active_extension, set_dc_power_state, set_dc_restore_state,
+    unmount_dc_control,
 };

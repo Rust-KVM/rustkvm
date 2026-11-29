@@ -58,14 +58,14 @@ are both Rust and share one protocol crate.
 ## Features
 
 ### Remote console
-- **Hardware-accelerated video**: H.264 or H.265 via Rockchip MPP (`mpph264enc` /
-  `mpph265enc`) in a GStreamer pipeline, 60 fps by default, VBR / CBR / AVBR rate control.
+- **Hardware-accelerated video**: H.264 via Rockchip MPP (`mpph264enc`) in a GStreamer
+  pipeline, 60 fps by default, VBR / CBR / AVBR rate control. (The H.265 encoder can be
+  selected with `--video-encoder h265`, but WebRTC only negotiates H.264 today.)
 - **Zero-copy streaming**: encoded frames go from GStreamer into WebRTC RTP as
   `bytes::Bytes` without a per-frame copy.
 - **Low-latency WebRTC** with Opus audio, WebSocket trickle-ICE
   signaling, and a self-healing video pipeline that restarts with backoff.
-- **Adjustable quality**, codec preference, video sleep mode, and a JPEG screenshot
-  endpoint.
+- **Adjustable quality** and a JPEG screenshot endpoint.
 - **EDID control** to present a chosen display identity to the target.
 
 ### Input and USB
@@ -114,7 +114,7 @@ The web UI is a single-page app served by the device itself.
 | **Video view** | The live target screen. Click to capture keyboard and mouse; switch between absolute and relative pointer. |
 | **Toolbar** | Fullscreen, Ctrl+Alt+Del, stream quality up and down, device audio, OCR copy of on-screen text (on the device NPU, Chinese and English; see docs/vision.md), serial terminal, reboot, settings. |
 | **Status indicators** | Caps / Num / Scroll Lock LEDs reported by the target. |
-| **Settings drawer** | Features (USB emulation, mass storage, jiggler), virtual media, USB devices, video codec and sleep, EDID, keyboard layout, network (DHCP / static), Wake-on-LAN, MQTT, SSH key, password, log level, About. |
+| **Settings drawer** | Features (USB emulation, mass storage, jiggler), virtual media, USB devices, EDID, keyboard layout, network (DHCP / static), Wake-on-LAN, MQTT, SSH key, password, log level, About. |
 | **Advanced settings** | ATX and DC power with restore policy, extension selection, keyboard macros, serial console, TLS (self-signed or custom), Tailscale status, cloud, developer mode, factory reset. |
 
 First launch opens a **setup wizard** where you choose password or no-password mode.

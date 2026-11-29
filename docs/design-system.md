@@ -252,7 +252,7 @@ every button, nav row and segment is at least 44px.
 | `Field` | 12px label above, control below, 16px bottom margin; inputs 40px, radius 8, 1px `--border-secondary`, focus ring | forms |
 | `Callout` | tinted fill, hairline, leading alert icon, 12px text | warnings (no-password) |
 | `.toggle` | switch 36×20, knob 16px, off = `--border-secondary` track, on = `--border-info`; hover darkens the track, press stretches the knob, focus ring, disabled 50%. In settings the label sits left and the switch right | boolean settings |
-| `.seg` | segmented radio group: `button[role=radio]`, `.on` + `aria-checked` on the current one (raised `--bg-raised` chip, lighter than the panel in dark), ghost hover on the others, press `scale(.97)`, focus ring. Icon-only segments carry `title` and `aria-label` | one-of-few choices (theme, language, codec) |
+| `.seg` | segmented radio group: `button[role=radio]`, `.on` + `aria-checked` on the current one (raised `--bg-raised` chip, lighter than the panel in dark), ghost hover on the others, press `scale(.97)`, focus ring. Icon-only segments carry `title` and `aria-label` | one-of-few choices (theme, language) |
 | `.set-row` | label + hint left, control right | settings rows |
 | `.badge` | 20px mono, hairline; `.on` = success tint | LEDs |
 | `.chip` | 24px pill, hover fill, `--text-secondary` (AA contrast), tabular numbers | status in titlebar |

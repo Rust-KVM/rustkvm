@@ -532,7 +532,7 @@ impl MqttManager {
         }
         self.publish_discovery("update", "firmware", firmware_payload).await;
 
-        let active_extension = get_active_extension();
+        let active_extension = get_active_extension().await;
         match active_extension.as_str() {
             "atx-power" => {
                 self.publish_atx_discovery(&device, &avail_topic, avail_template, actions_enabled)

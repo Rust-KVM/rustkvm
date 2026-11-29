@@ -99,7 +99,7 @@ Common methods by area:
 | Health and system | `ping`, `getHealth`, `getDeviceID`, `getLocalVersion`, `reboot`, `getFailsafeMode`, `setDefaultLogLevel` |
 | Keyboard | `typeText`, `pressCombo`, `keyboardReport`, `keypressReport`, `executeKeyboardMacro`, `getKeyboardLedState`, `setKeyboardLayout` |
 | Mouse | `mouseMove`, `mouseClick`, `absMouseReport`, `relMouseReport`, `wheelReport`, `setJigglerState` |
-| Video | `getVideoState`, `setStreamQualityFactor`, `setVideoCodecPreference`, `restartVideoPipeline`, `getEDID`, `setEDID` |
+| Video | `getVideoState`, `setStreamQualityFactor`, `restartVideoPipeline`, `getEDID`, `setEDID` |
 | Virtual media | `mountWithHTTP`, `mountWithStorage`, `mountBuiltInImage`, `unmountImage`, `listStorageFiles`, `getVirtualMediaState` |
 | Power | `setATXPowerAction`, `getATXState`, `setDCPowerState`, `getDCPowerState`, `sendWOLMagicPacket` |
 | USB | `getUSBState`, `setUsbDevices`, `setMassStorageMode`, `setUsbEmulationState` |

@@ -115,7 +115,6 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_typed("keypressReport", hid::keypress_report);
 
     registry.register_no_params("getUSBState", usb::get_usb_state);
-    registry.register_typed("setUSBState", usb::set_usb_state);
     registry.register_no_params("getUsbConfig", usb::get_usb_config);
     registry.register_typed("setUsbConfig", usb::set_usb_config);
 
@@ -394,10 +393,6 @@ pub fn create_default_registry() -> RpcRegistry {
         })
     });
 
-    registry.register_no_params("getVideoCodecPreference", media::get_video_codec_preference);
-    registry.register_typed("setVideoCodecPreference", media::set_video_codec_preference);
-    registry.register_no_params("getVideoSleepMode", media::get_video_sleep_mode);
-    registry.register_typed("setVideoSleepMode", media::set_video_sleep_mode);
     registry.register_async("getVideoLogStatus", |_params| {
         Box::pin(async move {
             let v = media::get_video_log_status().await?;
@@ -432,8 +427,16 @@ pub fn create_default_registry() -> RpcRegistry {
         Box::pin(async move { system::factory_reset().await })
     });
 
-    registry.register_no_params("getDefaultLogLevel", system::get_default_log_level);
-    registry.register_typed("setDefaultLogLevel", system::set_default_log_level);
+    registry.register_async("getDefaultLogLevel", |_params| {
+        Box::pin(async move { Ok(serde_json::to_value(system::get_default_log_level().await?)?) })
+    });
+    registry.register_async("setDefaultLogLevel", |params| {
+        Box::pin(async move {
+            let p: system::LogLevelParams =
+                serde_json::from_value(params.ok_or(anyhow!("Missing required parameters"))?)?;
+            system::set_default_log_level(p).await
+        })
+    });
     registry.register_typed("emitTestLog", system::emit_test_log);
     registry.register_typed("getRecentLogs", system::get_recent_logs);
     registry.register_async("readScreenText", |params| {
@@ -507,7 +510,9 @@ pub fn create_default_registry() -> RpcRegistry {
             system::set_atx_power_action(p).await
         })
     });
-    registry.register_no_params("getActiveExtension", system::get_active_extension);
+    registry.register_async("getActiveExtension", |_params| {
+        Box::pin(async move { Ok(serde_json::to_value(system::get_active_extension().await?)?) })
+    });
     registry.register_async("setActiveExtension", |params| {
         Box::pin(async move {
             let p: system::ExtensionParams =
@@ -586,7 +591,6 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_async("deleteSerialCommandHistory", |_params| {
         Box::pin(async move { system::delete_serial_command_history().await })
     });
-    registry.register_typed("setTerminalPaused", system::set_terminal_paused);
 
     registry.register_async("executeKeyboardMacro", |params| {
         Box::pin(async move {

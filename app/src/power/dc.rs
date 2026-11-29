@@ -317,6 +317,22 @@ pub async fn get_active_extension() -> String {
     config.active_extension.unwrap_or_default()
 }
 
+/// Mounts the extension saved in the config. Called once at startup: GPIO
+/// exports do not survive a reboot, and nothing else re-mounts them.
+pub async fn restore_active_extension() {
+    let extension = get_active_extension().await;
+    let result = match extension.as_str() {
+        "" => return,
+        "atx-power" => super::atx::mount_atx_control(),
+        "dc-power" => mount_dc_control(),
+        other => Err(anyhow!("Unknown extension ID: {other}")),
+    };
+    match result {
+        Ok(()) => info!("Restored active extension '{extension}'"),
+        Err(e) => warn!("Failed to restore active extension '{extension}': {e}"),
+    }
+}
+
 pub async fn set_active_extension(extension_id: &str) -> Result<()> {
     let current = get_active_extension().await;
 

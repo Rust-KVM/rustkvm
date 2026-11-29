@@ -41,7 +41,6 @@ pub fn Settings(
     nav: SettingsNav,
 ) -> impl IntoView {
     let i = use_i18n();
-    let codec = RwSignal::new(String::new());
     let layout = RwSignal::new(String::new());
     let device_id = RwSignal::new(String::new());
     let app_version = RwSignal::new(String::new());
@@ -99,11 +98,6 @@ pub fn Settings(
         spawn_local(async move {
             let client = &client;
             let loads: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = vec![
-                Box::pin(async move {
-                    if let Ok(v) = client.call("getVideoCodecPreference", Value::Null).await {
-                        codec.set(as_string(&v));
-                    }
-                }),
                 Box::pin(async move {
                     if let Ok(v) = client.call("getKeyboardLayout", Value::Null).await {
                         layout.set(as_string(&v));
@@ -416,13 +410,6 @@ pub fn Settings(
         });
     };
 
-    let set_codec = move |value: &'static str| {
-        let before = codec.get_untracked();
-        codec.set(value.to_string());
-        fire_revert(rpc, "setVideoCodecPreference", json!({ "codec": value }), move || {
-            codec.set(before)
-        });
-    };
     let set_layout = move |ev: web_sys::Event| {
         let value = event_target_value(&ev);
         let before = layout.get_untracked();
@@ -471,19 +458,6 @@ pub fn Settings(
         });
     };
 
-    let codec_btn = move |value: &'static str, zh: &'static str, en: &'static str| {
-        view! {
-            <button
-                type="button"
-                role="radio"
-                class:on=move || codec.get() == value
-                aria-checked=move || (codec.get() == value).to_string()
-                on:click=move |_| set_codec(value)
-            >
-                {move || i.t(zh, en)}
-            </button>
-        }
-    };
     let theme_btn =
         move |choice: ThemeChoice, icon: IconName, zh: &'static str, en: &'static str| {
             view! {
@@ -608,20 +582,6 @@ pub fn Settings(
                         <div class="seg" role="radiogroup" aria-label=move || i.t("语言", "Language")>
                             {lang_btn(Lang::Zh, "中文", "zh-CN")}
                             {lang_btn(Lang::En, "English", "en")}
-                        </div>
-                    </div>
-                </section>
-
-                <section class:off=nav.off("codec")>
-                    <div class="set-row">
-                        <div>
-                            <h3>{move || i.t("视频编码", "Video codec")}</h3>
-                            <div class="hint">{move || i.t("自动会选择浏览器支持的编码。H.265 更省带宽，但不是所有浏览器都能播放。", "Auto picks what the browser supports. H.265 needs less bandwidth but not every browser plays it.")}</div>
-                        </div>
-                        <div class="seg" role="radiogroup" aria-label=move || i.t("视频编码", "Video codec")>
-                            {codec_btn("auto", "自动", "Auto")}
-                            {codec_btn("h264", "H.264", "H.264")}
-                            {codec_btn("h265", "H.265", "H.265")}
                         </div>
                     </div>
                 </section>

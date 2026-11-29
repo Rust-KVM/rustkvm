@@ -244,8 +244,8 @@ pub(super) fn get_ota_progress() -> f32 {
     0.0
 }
 
-pub(super) fn get_active_extension() -> String {
-    String::new()
+pub(super) async fn get_active_extension() -> String {
+    power::get_active_extension().await
 }
 
 pub(super) fn get_current_atx_state() -> AtxState {

@@ -58,9 +58,7 @@ getUpdateStatusChannel
 getUsbConfig
 getUsbDevices
 getUsbEmulationState
-getVideoCodecPreference
 getVideoLogStatus
-getVideoSleepMode
 getVideoState
 getVirtualMediaState
 getWakeOnLanDevices
@@ -113,14 +111,10 @@ setSerialCommandHistory
 setSerialSettings
 setStreamQualityFactor
 setTLSState
-setTerminalPaused
-setUSBState
 setUsbConfig
 setUsbDeviceState
 setUsbDevices
 setUsbEmulationState
-setVideoCodecPreference
-setVideoSleepMode
 setWakeOnLanDevices
 startStorageFileUpload
 testMqttConnection
