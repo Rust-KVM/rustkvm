@@ -28,8 +28,8 @@ impl Default for DcPowerState {
 
 static DC_STATE: OnceCell<Mutex<DcPowerState>> = OnceCell::new();
 
-pub fn init_dc_state() {
-    DC_STATE.get_or_init(|| Mutex::new(DcPowerState::default()));
+fn dc_state() -> &'static Mutex<DcPowerState> {
+    DC_STATE.get_or_init(|| Mutex::new(DcPowerState::default()))
 }
 
 static DC_VOLTAGE: OnceCell<Gauge> = OnceCell::new();
@@ -38,44 +38,36 @@ static DC_POWER: OnceCell<Gauge> = OnceCell::new();
 static DC_STATE_METRIC: OnceCell<IntGauge> = OnceCell::new();
 static METRICS_REGISTERED: OnceCell<()> = OnceCell::new();
 
+fn register<M: prometheus::core::Collector + Clone + 'static>(
+    metric: prometheus::Result<M>,
+) -> Option<M> {
+    let metric = metric.inspect_err(|e| warn!("invalid DC metric: {e}")).ok()?;
+    if let Err(e) = prometheus::default_registry().register(Box::new(metric.clone())) {
+        warn!("failed to register DC metric: {e}");
+    }
+    Some(metric)
+}
+
 pub fn register_dc_metrics() {
     METRICS_REGISTERED.get_or_init(|| {
-        let voltage =
-            Gauge::with_opts(Opts::new("rustkvm_dc_voltage_volts", "DC voltage in volts"))
-                .expect("Failed to create voltage gauge");
-        prometheus::default_registry()
-            .register(Box::new(voltage.clone()))
-            .expect("Failed to register voltage gauge");
-        DC_VOLTAGE.set(voltage).ok();
-
-        let current = Gauge::with_opts(Opts::new(
-            "rustkvm_dc_current_amperes",
-            "Current DC power consumption in amperes",
-        ))
-        .expect("Failed to create current gauge");
-        prometheus::default_registry()
-            .register(Box::new(current.clone()))
-            .expect("Failed to register current gauge");
-        DC_CURRENT.set(current).ok();
-
-        let power =
-            Gauge::with_opts(Opts::new("rustkvm_dc_power_watts", "DC power consumption in watts"))
-                .expect("Failed to create power gauge");
-        prometheus::default_registry()
-            .register(Box::new(power.clone()))
-            .expect("Failed to register power gauge");
-        DC_POWER.set(power).ok();
-
-        let state = IntGauge::with_opts(Opts::new(
+        let gauge = |name: &str, help: &str| register(Gauge::with_opts(Opts::new(name, help)));
+        if let Some(g) = gauge("rustkvm_dc_voltage_volts", "DC voltage in volts") {
+            DC_VOLTAGE.set(g).ok();
+        }
+        if let Some(g) =
+            gauge("rustkvm_dc_current_amperes", "Current DC power consumption in amperes")
+        {
+            DC_CURRENT.set(g).ok();
+        }
+        if let Some(g) = gauge("rustkvm_dc_power_watts", "DC power consumption in watts") {
+            DC_POWER.set(g).ok();
+        }
+        if let Some(g) = register(IntGauge::with_opts(Opts::new(
             "rustkvm_dc_power_state",
             "DC power state (1 = on, 0 = off)",
-        ))
-        .expect("Failed to create state gauge");
-        prometheus::default_registry()
-            .register(Box::new(state.clone()))
-            .expect("Failed to register state gauge");
-        DC_STATE_METRIC.set(state).ok();
-
+        ))) {
+            DC_STATE_METRIC.set(g).ok();
+        }
         debug!("DC power Prometheus metrics registered");
     });
 }
@@ -207,8 +199,6 @@ fn write_gpio_value(pin: u32, value: bool) -> Result<()> {
 }
 
 pub fn get_dc_power_state() -> DcPowerState {
-    init_dc_state();
-
     let mut is_on = false;
     let mut voltage = 0.0_f64;
     let mut current = 0.0_f64;
@@ -240,12 +230,12 @@ pub fn get_dc_power_state() -> DcPowerState {
     }
 
     if gpio == 0 {
-        let state = DC_STATE.get().expect("DC_STATE not initialized").lock();
+        let state = dc_state().lock();
         is_on = state.is_on;
     }
 
     let restore_state = {
-        let state = DC_STATE.get().expect("DC_STATE not initialized").lock();
+        let state = dc_state().lock();
         state.restore_state
     };
 
@@ -267,7 +257,7 @@ pub fn set_dc_power_state(enabled: bool) -> Result<()> {
     }
 
     {
-        let state_lock = DC_STATE.get_or_init(|| Mutex::new(DcPowerState::default()));
+        let state_lock = dc_state();
         let mut state = state_lock.lock();
         state.is_on = enabled;
     }
@@ -298,7 +288,7 @@ pub fn set_dc_restore_state(state: i32) -> Result<()> {
     }
 
     {
-        let state_lock = DC_STATE.get_or_init(|| Mutex::new(DcPowerState::default()));
+        let state_lock = dc_state();
         let mut dc = state_lock.lock();
         dc.restore_state = state;
     }
@@ -307,8 +297,7 @@ pub fn set_dc_restore_state(state: i32) -> Result<()> {
 }
 
 pub fn get_dc_restore_state() -> i32 {
-    init_dc_state();
-    let state = DC_STATE.get().expect("DC_STATE not initialized").lock();
+    let state = dc_state().lock();
     state.restore_state
 }
 
@@ -385,7 +374,6 @@ pub async fn set_active_extension(extension_id: &str) -> Result<()> {
 }
 
 pub fn mount_dc_control() -> Result<()> {
-    init_dc_state();
     register_dc_metrics();
 
     let gpio = dc_power_gpio();

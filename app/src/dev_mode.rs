@@ -7,6 +7,7 @@ use rustix::io::{read, write};
 use serde::Serialize;
 use tracing::debug;
 
+const DEV_MODE_DIR: &str = "/userdata/rustkvm";
 const DEV_MODE_FILE: &str = "/userdata/rustkvm/devmode.enable";
 const SSH_KEY_DIR: &str = "/userdata/dropbear/.ssh";
 const SSH_KEY_FILE: &str = "/userdata/dropbear/.ssh/authorized_keys";
@@ -40,15 +41,12 @@ pub fn set_dev_mode_state(enabled: bool) -> Result<()> {
     if enabled {
         match stat(DEV_MODE_FILE) {
             Err(rustix::io::Errno::NOENT) => {
-                let dir = Path::new(DEV_MODE_FILE)
-                    .parent()
-                    .expect("DEV_MODE_FILE has no parent directory");
-                std::fs::create_dir_all(dir)
+                std::fs::create_dir_all(DEV_MODE_DIR)
                     .context("failed to create directory for devmode file")?;
                 let _fd = open(
                     DEV_MODE_FILE,
                     OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC,
-                    Mode::from_bits(0o644).expect("invalid mode bits"),
+                    Mode::from_raw_mode(0o644),
                 )
                 .context("failed to create devmode file")?;
                 debug!("dev mode enabled");
@@ -128,7 +126,7 @@ pub fn set_ssh_key_state(ssh_key: &str) -> Result<()> {
     let fd = open(
         SSH_KEY_FILE,
         OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC,
-        Mode::from_bits(0o600).expect("invalid mode bits"),
+        Mode::from_raw_mode(0o600),
     )
     .context("failed to write SSH key")?;
     write(&fd, ssh_key.as_bytes()).context("failed to write SSH key")?;
