@@ -37,7 +37,9 @@ OUT=$ROOT/out/firmware
 MARKER=.rustkvm-sdk
 
 app_version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)
-rev=$(git -C "$ROOT" rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
+# devkit.sh passes GIT_REVISION from the host (git cannot see a worktree's
+# metadata inside the container).
+rev=${GIT_REVISION:-$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}
 FW_VERSION=${FW_VERSION:-$app_version-$(date -u +%Y%m%d)-$rev}
 
 log() { printf '\033[1;32m==> %s\033[0m\n' "$*"; }

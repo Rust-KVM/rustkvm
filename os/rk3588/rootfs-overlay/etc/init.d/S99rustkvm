@@ -80,9 +80,8 @@ stop_app() {
 
 case "$1" in
 start)
-	# /userdata needs no wait: rcS runs S00mountall.sh to completion before
-	# this script, and on the overlay rootfs it is not a mount of its own (the
-	# old `mount | grep userdata` loop never matched and always cost 3 s).
+	# /userdata needs no wait: rcS runs S00userdata to completion before
+	# this script.
 	# Capture and sound devices appear during boot; the app copes with
 	# either missing (the video supervisor retries), so this only avoids a
 	# pointless first failure. No fixed sleep: `restart` (deploys) used to

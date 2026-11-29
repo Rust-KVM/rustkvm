@@ -29,6 +29,14 @@ FIRMWARE_IMAGE=${RUSTKVM_FIRMWARE_IMAGE:-rustkvm/firmware-builder:local}
 CACHE=${RUSTKVM_CACHE_DIR:-$HOME/.cache/rustkvm}
 SDK=${RUSTKVM_SDK_DIR:-$HOME/rustkvm-sdk/rk3588}
 
+# Resolve git metadata on the host: inside the containers a worktree's .git
+# file points outside the /work mount, so git there reports nothing.
+if [ -z "${GIT_REVISION:-}" ] && GIT_REVISION=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null); then
+    git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null | grep -q . && GIT_REVISION+=-dirty
+fi
+GIT_BRANCH=${GIT_BRANCH:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)}
+export GIT_REVISION GIT_BRANCH
+
 have_image() { docker image inspect "$1" >/dev/null 2>&1; }
 
 TTY=(-i)
@@ -76,7 +84,7 @@ devkit_run() {
     mkdir -p "$CACHE/home" "$CACHE/cargo"
     docker run --rm "${TTY[@]}" \
         --user "$(id -u):$(id -g)" \
-        -e HOME=/cache/home -e CARGO_HOME=/cache/cargo \
+        -e HOME=/cache/home -e CARGO_HOME=/cache/cargo -e GIT_REVISION -e GIT_BRANCH \
         -v "$ROOT:/work" -v "$CACHE:/cache" -w /work \
         --network host "${RUN_PROXY[@]}" \
         "$DEVKIT_IMAGE" "$@"
@@ -102,6 +110,7 @@ cmd_firmware() {
     docker run --rm "${TTY[@]}" --privileged -v /dev:/dev \
         -e RUSTKVM_SDK_DIR=/sdk -e BR2_DL_DIR=/cache/dl \
         -e RUSTKVM_ROOT_PASSWORD -e FW_VERSION -e BOARD_MK -e REPO_DEPTH \
+        -e GIT_REVISION -e GIT_BRANCH \
         -v "$ROOT:/work" -v "$SDK:/sdk" -v "$CACHE:/cache" \
         -v "$CACHE/ccache:/home/builder/.buildroot-ccache" \
         -w /work --network host "${RUN_PROXY[@]}" \
