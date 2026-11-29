@@ -3,7 +3,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use salvo::prelude::*;
 use salvo::websocket::{Message, WebSocket, WebSocketUpgrade};
-use tracing::{debug, info, warn};
+use tokio::sync::mpsc;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::global_app_state;
@@ -38,17 +39,15 @@ pub(super) async fn handle_webrtc_session(
             StatusError::internal_server_error().brief(format!("Failed to create session: {e}"))
         })?;
 
-    let answer = session.exchange_offer(&request.sd).await.map_err(|e| {
+    let answer = session.exchange_offer(&request.sd, true).await.map_err(|e| {
         warn!("Failed to exchange offer: {}", e);
         StatusError::internal_server_error().brief(format!("Failed to exchange offer: {e}"))
     })?;
 
     info!("WebRTC session created successfully with id: {}", session.id);
 
-    webrtc::handle_session_takeover(app_state.clone(), &session.id).await;
-
     app_state.add_session(session.clone()).await;
-    app_state.set_current_session(Some(session.id.clone())).await;
+    webrtc::handle_session_takeover(app_state, &session.id).await;
 
     Ok(Json(WebRTCSessionResponse { sd: answer }))
 }
@@ -90,64 +89,47 @@ async fn handle_webrtc_websocket(
     let app_state =
         global_app_state().ok_or_else(|| anyhow::anyhow!("Global AppState not initialized"))?;
 
-    while let Some(msg) = ws.recv().await {
-        let msg = match msg {
-            Ok(m) => m,
-            Err(_) => {
-                info!("WebRTC WebSocket connection {} closed", connection_id);
-                break;
-            }
-        };
+    // Device ICE candidates arrive here from the peer connection and go out
+    // as soon as they are gathered, not when the browser next sends something.
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    app_state.register_signaling(&connection_id, out_tx).await;
 
-        if msg.is_text() {
-            if let Ok(text) = msg.as_str()
-                && let Err(e) = handle_webrtc_websocket_message(
-                    text,
-                    &connection_id,
-                    &source,
-                    &app_state,
-                    &mut ws,
-                )
-                .await
-            {
-                warn!("Failed to handle WebRTC message: {}", e);
-            }
-        } else if msg.is_close() {
-            info!("WebRTC WebSocket connection {} closed", connection_id);
-            break;
-        } else if msg.is_ping() {
-            let ping_data = msg.as_bytes().to_vec();
-            if ws.send(Message::pong(ping_data)).await.is_err() {
-                break;
-            }
-        }
-
-        let ice_candidates = app_state.get_ice_candidates(&connection_id).await;
-        if !ice_candidates.is_empty() {
-            let mut sent_count = 0;
-            for candidate in ice_candidates {
-                if ws.send(Message::text(candidate)).await.is_ok() {
-                    sent_count += 1;
+    let result = loop {
+        tokio::select! {
+            outbound = out_rx.recv() => {
+                let Some(text) = outbound else { break Ok(()) };
+                if let Err(e) = ws.send(Message::text(text)).await {
+                    break Err(e.into());
                 }
             }
-            if sent_count > 0 {
-                debug!("Sent {} ICE candidates for session {}", sent_count, connection_id);
+            msg = ws.recv() => {
+                let Some(Ok(msg)) = msg else { break Ok(()) };
+                if msg.is_close() {
+                    break Ok(());
+                }
+                if msg.is_ping() {
+                    if let Err(e) = ws.send(Message::pong(msg.as_bytes().to_vec())).await {
+                        break Err(e.into());
+                    }
+                } else if let Ok(text) = msg.as_str()
+                    && msg.is_text()
+                    && let Err(e) =
+                        handle_webrtc_websocket_message(text, &connection_id, &source, &app_state, &mut ws)
+                            .await
+                {
+                    warn!("Failed to handle WebRTC message: {}", e);
+                }
             }
         }
-    }
+    };
 
-    if let Some(sess) = app_state.get_session(&connection_id).await {
-        if let Some(pc) = sess.peer_connection {
-            let _ = pc.close().await;
-        }
-        app_state.remove_session(&connection_id).await;
+    info!("WebRTC WebSocket connection {} closed", connection_id);
+    app_state.unregister_signaling(&connection_id).await;
+    if app_state.remove_session(&connection_id).await.is_some() {
         info!("Removed session {} on websocket close", connection_id);
     }
 
-    app_state.sockets.write().await.remove(&connection_id);
-    app_state.websocket_ice_queue.write().await.remove(&connection_id);
-
-    Ok(())
+    result
 }
 
 async fn handle_webrtc_websocket_message(
@@ -190,14 +172,13 @@ async fn handle_webrtc_websocket_message(
 
             app_state.add_session(session.clone()).await;
 
-            match session.exchange_offer(&request.sd).await {
+            match session.exchange_offer(&request.sd, false).await {
                 Ok(answer) => {
                     let response = serde_json::json!({ "type": "answer", "data": answer });
                     ws.send(Message::text(response.to_string())).await?;
                     info!("WebRTC session created for connection {}, answer sent", connection_id);
 
                     webrtc::handle_session_takeover(app_state.clone(), connection_id).await;
-                    app_state.set_current_session(Some(connection_id.into())).await;
                 }
                 Err(e) => {
                     warn!("Failed to exchange offer: {}", e);

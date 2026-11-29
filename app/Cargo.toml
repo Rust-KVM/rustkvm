@@ -57,7 +57,6 @@ httpdate.workspace           = true
 
 # Web frameworks
 salvo.workspace              = true
-socketioxide.workspace       = true
 
 # System / IO
 libc.workspace               = true

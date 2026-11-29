@@ -99,7 +99,7 @@ sections of the generated release notes.
 - Workspace dependencies live in the root `[workspace.dependencies]`; member crates use
   `<dep>.workspace = true`.
 - Some crates are deliberately held back (`reqwest` 0.12, `webrtc`, `rustls` 0.23,
-  `libc` 0.2, `socketioxide`); the reasons are documented in the root `Cargo.toml` and
+  `libc` 0.2); the reasons are documented in the root `Cargo.toml` and
   in `AGENTS.md`. Major bumps of these need a manual review.
 - Dependabot opens weekly grouped PRs for patch and minor updates of both lockfiles and
   of GitHub Actions.

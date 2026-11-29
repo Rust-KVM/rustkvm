@@ -65,8 +65,8 @@ curl -k https://rustkvm.local/device/rpc -b "authToken=<cookie>" \
 | `GET` | `/device/health` | Aggregated health report |
 | `GET` | `/device/screenshot` | Current screen as `image/jpeg` (503 when no video signal) |
 | `POST` | `/device/send-wol/{mac_addr}` | Send a Wake-on-LAN magic packet |
-| `POST` | `/webrtc/session` | WebRTC offer / answer exchange |
-| `GET` | `/webrtc/signaling/client` | WebRTC signaling |
+| `POST` | `/webrtc/session` | WebRTC offer / answer exchange without trickle ICE (the answer carries all device candidates) |
+| `GET` | `/webrtc/signaling/client` | WebRTC signaling over WebSocket (trickle ICE; used by the web UI) |
 | `POST` | `/storage/upload` | Upload a virtual-media image |
 | `GET` | `/diagnostics` | Download a diagnostics bundle |
 | `POST` | `/auth/logout` | End the session |
@@ -166,8 +166,8 @@ Pointer coordinates are video pixels by default, or absolute HID units (`0..3276
 
 ## WebRTC data channels
 
-The web UI opens a peer connection via `POST /webrtc/session` (Socket.IO on `/` carries
-signaling) and uses these data channels:
+The web UI opens a peer connection over the `/webrtc/signaling/client` WebSocket (offer,
+answer and trickled ICE candidates) and uses these data channels:
 
 | Label | Purpose |
 | --- | --- |

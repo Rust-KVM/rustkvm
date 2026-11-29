@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Context;
-use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 use webrtc::api::APIBuilder;
 use webrtc::api::interceptor_registry::register_default_interceptors;
@@ -326,7 +325,6 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
                                 video::attach_audio_sink(track).await;
                                 info!("Audio track attached to WebRTC session {}", session_id);
                             }
-                            set_current_session(Some(session_id)).await;
                         }
                     }
                     RTCIceConnectionState::Failed | RTCIceConnectionState::Closed => {
@@ -334,29 +332,12 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
                             "ICE Connection State is {:?} for session {}, tearing down",
                             connection_state, session_id
                         );
-                        let current = get_current_session().await;
-                        if current == Some(session_id.clone()) {
-                            set_current_session(None).await;
-                        }
-
                         remove_rpc_channel(&session_id);
 
-                        if is_connected.swap(false, Ordering::AcqRel) {
-                            decrement_session_counter().await;
-                            if get_current_session().await.is_none() {
-                                video::detach_webrtc_sink().await;
-                            }
-                            if get_current_session().await.is_none()
-                                && let Some(st) = storage_mod::get_virtual_media_state()
-                                    && matches!(st.source, storage_mod::VirtualMediaSource::WebRTC) {
-                                        tokio::spawn(async move {
-                                            if let Err(e) = storage_mod::unmount_image().await {
-                                                warn!("failed to auto unmount WebRTC media: {}", e);
-                                            } else {
-                                                info!("auto unmounted WebRTC virtual media on last session close");
-                                            }
-                                        });
-                                    }
+                        if is_connected.swap(false, Ordering::AcqRel)
+                            && decrement_session_counter().await == 0
+                        {
+                            on_last_session_closed().await;
                         }
 
                         app_state.remove_session(&session_id).await;
@@ -387,14 +368,17 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
 
     let session_id_clone = session.id.clone();
     let app_state_clone = config.app_state.clone();
+    let is_cloud = config.is_cloud;
     peer_connection.on_ice_candidate(Box::new(move |candidate: Option<RTCIceCandidate>| {
         let session_id = session_id_clone.clone();
         let app_state = app_state_clone.clone();
         Box::pin(async move {
             if let Some(candidate) = candidate {
-                info!("WebRTC peerConnection has a new ICE candidate: {:?}", candidate);
+                debug!("WebRTC peerConnection has a new ICE candidate: {:?}", candidate);
 
-                if let Err(e) = send_ice_candidate(&session_id, &candidate, app_state).await {
+                if let Err(e) =
+                    send_ice_candidate(&session_id, &candidate, is_cloud, &app_state).await
+                {
                     warn!("Failed to send ICE candidate: {}", e);
                 }
             } else {
@@ -427,8 +411,6 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
 }
 
 static SESSION_COUNTER: AtomicU32 = AtomicU32::new(0);
-
-static CURRENT_SESSION: RwLock<Option<Arc<str>>> = RwLock::const_new(None);
 
 static RPC_CHANNELS: LazyLock<parking_lot::RwLock<HashMap<Arc<str>, Arc<RTCDataChannel>>>> =
     LazyLock::new(Default::default);
@@ -493,6 +475,23 @@ pub fn get_active_session_count() -> u32 {
     SESSION_COUNTER.load(Ordering::Acquire)
 }
 
+/// Runs when the last connected session goes away: the video sink and any
+/// virtual media served from that browser have nobody left to serve.
+async fn on_last_session_closed() {
+    video::detach_webrtc_sink().await;
+    if let Some(st) = storage_mod::get_virtual_media_state()
+        && matches!(st.source, storage_mod::VirtualMediaSource::WebRTC)
+    {
+        tokio::spawn(async move {
+            if let Err(e) = storage_mod::unmount_image().await {
+                warn!("failed to auto unmount WebRTC media: {}", e);
+            } else {
+                info!("auto unmounted WebRTC virtual media on last session close");
+            }
+        });
+    }
+}
+
 pub async fn increment_session_counter() {
     if SESSION_COUNTER.fetch_add(1, Ordering::AcqRel) == 0 {
         on_first_session_connected().await;
@@ -500,7 +499,8 @@ pub async fn increment_session_counter() {
     on_active_sessions_changed().await;
 }
 
-pub async fn decrement_session_counter() {
+/// Returns the number of connected sessions left.
+pub async fn decrement_session_counter() -> u32 {
     // Never below zero, whatever order the ICE callbacks arrive in.
     let mut previous = SESSION_COUNTER.load(Ordering::Acquire);
     while previous > 0 {
@@ -518,14 +518,7 @@ pub async fn decrement_session_counter() {
         on_last_session_disconnected().await;
     }
     on_active_sessions_changed().await;
-}
-
-pub async fn get_current_session() -> Option<Arc<str>> {
-    CURRENT_SESSION.read().await.clone()
-}
-
-pub async fn set_current_session(session_id: Option<Arc<str>>) {
-    *CURRENT_SESSION.write().await = session_id;
+    previous.saturating_sub(1)
 }
 
 pub fn store_rpc_channel(session_id: Arc<str>, channel: Arc<RTCDataChannel>) {
@@ -543,75 +536,49 @@ pub fn remove_rpc_channel(session_id: &str) -> Option<Arc<RTCDataChannel>> {
 async fn send_ice_candidate(
     session_id: &str,
     candidate: &RTCIceCandidate,
-    app_state: Arc<AppState>,
+    is_cloud: bool,
+    app_state: &AppState,
 ) -> anyhow::Result<()> {
-    use serde_json::json;
-
-    let candidate_init = candidate.to_json()?;
-    let message = json!({
+    let message = serde_json::json!({
         "type": "new-ice-candidate",
-        "data": candidate_init
+        "data": candidate.to_json()?
     });
 
-    info!("Sending ICE candidate for session: {}", session_id);
-
-    if let Err(e) = crate::cloud::websocket::cloud_ws_send_json(&message).await {
-        debug!("cloud ws send failed: {}", e);
-
-        if let Some(socket) = app_state.sockets.read().await.get(session_id) {
-            if let Err(e) = socket.emit("ice-candidate", &message) {
-                warn!("Socket.IO emit failed, queue for local WS: {}", e);
-                app_state.queue_ice_candidate(session_id, message.to_string()).await;
-            } else {
-                info!("Sent ICE candidate via Socket.IO for session: {}", session_id);
-                return Ok(());
-            }
-        } else {
-            app_state.queue_ice_candidate(session_id, message.to_string()).await;
-        }
+    if is_cloud {
+        crate::cloud::websocket::cloud_ws_send_json(&message).await
+    } else if app_state.send_signaling(session_id, message.to_string()).await {
+        Ok(())
+    } else {
+        anyhow::bail!("session {session_id} has no open signaling connection")
     }
-
-    Ok(())
 }
 
-pub async fn handle_session_takeover(
-    app_state: std::sync::Arc<crate::state::AppState>,
-    new_session_id: &str,
-) {
-    let maybe_old = app_state.get_current_session().await;
+/// Makes `new_session_id` the current session. The session it replaces is
+/// told (`otherSessionConnected`) and closed a second later, so its browser
+/// can show the takeover notice instead of a dropped connection.
+pub async fn handle_session_takeover(app_state: Arc<AppState>, new_session_id: &str) {
+    let Some(old_id) = app_state.take_over(new_session_id.into()).await else { return };
 
-    if let Some(ref old_id) = maybe_old
-        && &**old_id != new_session_id
-    {
-        match get_rpc_channel(old_id) {
-            Some(channel) => {
-                match crate::api::events::notify(
-                    &channel,
-                    "otherSessionConnected",
-                    serde_json::Value::Null,
-                )
-                .await
-                {
-                    Ok(()) => tracing::info!("Sent otherSessionConnected to old session {old_id}"),
-                    Err(e) => tracing::warn!(
-                        "Failed to send otherSessionConnected to session {old_id}: {e}"
-                    ),
-                }
+    match get_rpc_channel(&old_id) {
+        Some(channel) => {
+            match crate::api::events::notify(
+                &channel,
+                "otherSessionConnected",
+                serde_json::Value::Null,
+            )
+            .await
+            {
+                Ok(()) => info!("Sent otherSessionConnected to old session {old_id}"),
+                Err(e) => warn!("Failed to send otherSessionConnected to session {old_id}: {e}"),
             }
-            None => tracing::warn!("No RPC channel available for old session {old_id}"),
         }
-
-        let app_state_cl = app_state.clone();
-        let old_id_cl = old_id.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-            if let Some(old_sess) = app_state_cl.get_session(&old_id_cl).await {
-                if let Some(pc) = old_sess.peer_connection {
-                    let _ = pc.close().await;
-                }
-                app_state_cl.remove_session(&old_id_cl).await;
-                tracing::info!("Closed previous session {}", old_id_cl);
-            }
-        });
+        None => warn!("No RPC channel available for old session {old_id}"),
     }
+
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if app_state.remove_session(&old_id).await.is_some() {
+            info!("Closed previous session {old_id}");
+        }
+    });
 }
