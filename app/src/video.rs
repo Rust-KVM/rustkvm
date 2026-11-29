@@ -721,11 +721,6 @@ pub async fn get_video_state() -> VideoInputState {
     LAST_VIDEO_STATE.read().await.clone()
 }
 
-pub async fn handle_video_state_message(video_state: VideoInputState) {
-    *LAST_VIDEO_STATE.write().await = video_state.clone();
-    trigger_video_state_update_rpc().await;
-}
-
 pub async fn trigger_video_state_update_rpc() {
     let video_state = LAST_VIDEO_STATE.read().await.clone();
     debug!("Triggering video state update: {:?}", video_state);
