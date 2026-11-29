@@ -115,7 +115,6 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_typed("keypressReport", hid::keypress_report);
 
     registry.register_no_params("getUSBState", usb::get_usb_state);
-    registry.register_typed("setUSBState", usb::set_usb_state);
     registry.register_no_params("getUsbConfig", usb::get_usb_config);
     registry.register_typed("setUsbConfig", usb::set_usb_config);
 
@@ -394,10 +393,6 @@ pub fn create_default_registry() -> RpcRegistry {
         })
     });
 
-    registry.register_no_params("getVideoCodecPreference", media::get_video_codec_preference);
-    registry.register_typed("setVideoCodecPreference", media::set_video_codec_preference);
-    registry.register_no_params("getVideoSleepMode", media::get_video_sleep_mode);
-    registry.register_typed("setVideoSleepMode", media::set_video_sleep_mode);
     registry.register_async("getVideoLogStatus", |_params| {
         Box::pin(async move {
             let v = media::get_video_log_status().await?;
@@ -596,7 +591,6 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_async("deleteSerialCommandHistory", |_params| {
         Box::pin(async move { system::delete_serial_command_history().await })
     });
-    registry.register_typed("setTerminalPaused", system::set_terminal_paused);
 
     registry.register_async("executeKeyboardMacro", |params| {
         Box::pin(async move {

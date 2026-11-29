@@ -1,5 +1,4 @@
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -399,20 +398,6 @@ pub async fn delete_serial_command_history() -> Result<Value> {
     Ok(Value::Null)
 }
 
-#[derive(Deserialize)]
-pub struct TerminalPauseParams {
-    #[serde(rename = "terminalPaused")]
-    pub terminal_paused: bool,
-}
-
-pub fn set_terminal_paused(params: TerminalPauseParams) -> Result<Value> {
-    debug!("Terminal paused: {}", params.terminal_paused);
-    Ok(Value::Null)
-}
-
-static AUTO_UPDATE_ENABLED: AtomicBool = AtomicBool::new(false);
-static DEV_CHANNEL_ENABLED: AtomicBool = AtomicBool::new(false);
-
 #[derive(Serialize)]
 pub struct UpdateStatusResponse {
     #[serde(rename = "updateAvailable")]
@@ -433,7 +418,6 @@ pub fn get_update_status() -> Result<UpdateStatusResponse> {
 
 pub async fn get_auto_update_state() -> Result<bool> {
     let cfg = crate::config::get_config_manager().get().await;
-    AUTO_UPDATE_ENABLED.store(cfg.auto_update_enabled, Ordering::Relaxed);
     Ok(cfg.auto_update_enabled)
 }
 
@@ -448,7 +432,6 @@ pub async fn set_auto_update_state(params: AutoUpdateParams) -> Result<bool> {
         cfg.auto_update_enabled = params.enabled;
     })
     .await?;
-    AUTO_UPDATE_ENABLED.store(params.enabled, Ordering::Relaxed);
     info!("Auto update state set to: {} (persisted)", params.enabled);
     Ok(params.enabled)
 }
@@ -468,7 +451,6 @@ pub fn get_update_status_channel() -> Result<UpdateStatusChannelResponse> {
 
 pub async fn get_dev_channel_state() -> Result<bool> {
     let cfg = crate::config::get_config_manager().get().await;
-    DEV_CHANNEL_ENABLED.store(cfg.include_pre_release, Ordering::Relaxed);
     Ok(cfg.include_pre_release)
 }
 
@@ -483,7 +465,6 @@ pub async fn set_dev_channel_state(params: DevChannelParams) -> Result<Value> {
         cfg.include_pre_release = params.enabled;
     })
     .await?;
-    DEV_CHANNEL_ENABLED.store(params.enabled, Ordering::Relaxed);
     info!("Dev channel state set to: {} (persisted)", params.enabled);
     Ok(Value::Null)
 }

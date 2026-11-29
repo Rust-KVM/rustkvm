@@ -1,22 +1,13 @@
 use anyhow::{Result, anyhow};
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::hardware::usb as usb_mod;
 
-static USB_STATE: once_cell::sync::OnceCell<RwLock<String>> = once_cell::sync::OnceCell::new();
-
+/// The UDC state as the USB manager last saw it (`configured`, `not attached`, ...).
 pub fn get_usb_state() -> Result<String> {
-    let cell = USB_STATE.get_or_init(|| parking_lot::RwLock::new("unknown".to_string()));
-    Ok(cell.read().clone())
-}
-
-pub fn set_usb_state(state: String) -> Result<Value> {
-    let cell = USB_STATE.get_or_init(|| parking_lot::RwLock::new("unknown".to_string()));
-    *cell.write() = state;
-    Ok(Value::Null)
+    Ok(usb_mod::get_current_usb_state())
 }
 
 #[derive(Serialize, Deserialize)]

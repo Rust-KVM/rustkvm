@@ -1,8 +1,6 @@
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use anyhow::{Result, anyhow};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
@@ -11,10 +9,6 @@ use crate::hardware::edid;
 use crate::hardware::usb::storage as storage_mod;
 
 static STREAM_QUALITY_FACTOR: AtomicI32 = AtomicI32::new(100);
-static VIDEO_CODEC_PREFERENCE: OnceLock<Mutex<String>> = OnceLock::new();
-static VIDEO_SLEEP_ENABLED: AtomicBool = AtomicBool::new(false);
-// -1 = disabled, matching `set_video_sleep_mode` (enabled iff duration >= 0).
-static VIDEO_SLEEP_DURATION: AtomicI32 = AtomicI32::new(-1);
 
 #[derive(Serialize)]
 pub struct DisplayState {
@@ -26,7 +20,7 @@ pub struct DisplayState {
 
 pub fn get_display_state() -> Result<DisplayState> {
     let ip = super::network::get_network_ip_address().unwrap_or_default();
-    let usb_connected = super::usb::get_usb_state().unwrap_or_default() == "configured";
+    let usb_connected = crate::hardware::usb::get_current_usb_state() == "configured";
     let cloud_state = crate::cloud::manager::get_cloud_manager().get_state().as_str().to_string();
     let keyboard_led = super::hid::get_keyboard_led_state().unwrap_or_default();
     Ok(DisplayState { ip, usb_connected, cloud_state, keyboard_led })
@@ -63,57 +57,6 @@ pub fn set_stream_quality_factor(params: StreamQualityParams) -> Result<Value> {
 
 pub async fn get_video_state() -> Result<crate::video::VideoInputState> {
     Ok(crate::video::get_video_state().await)
-}
-
-pub fn get_video_codec_preference() -> Result<String> {
-    let cell = VIDEO_CODEC_PREFERENCE.get_or_init(|| Mutex::new("auto".to_string()));
-    Ok(cell.lock().clone())
-}
-
-#[derive(Deserialize)]
-pub struct VideoCodecParams {
-    pub codec: String,
-}
-
-pub fn set_video_codec_preference(params: VideoCodecParams) -> Result<Value> {
-    if params.codec != "auto" && params.codec != "h265" && params.codec != "h264" {
-        return Err(anyhow!(
-            "Invalid codec preference: {} (must be auto, h265, or h264)",
-            params.codec
-        ));
-    }
-    let cell = VIDEO_CODEC_PREFERENCE.get_or_init(|| Mutex::new("auto".to_string()));
-    *cell.lock() = params.codec.clone();
-    info!("Video codec preference set to: {}", params.codec);
-    Ok(Value::Null)
-}
-
-#[derive(Serialize)]
-pub struct VideoSleepModeResponse {
-    pub supported: bool,
-    pub enabled: bool,
-    pub duration: i32,
-}
-
-pub fn get_video_sleep_mode() -> Result<VideoSleepModeResponse> {
-    Ok(VideoSleepModeResponse {
-        supported: true,
-        enabled: VIDEO_SLEEP_ENABLED.load(Ordering::Relaxed),
-        duration: VIDEO_SLEEP_DURATION.load(Ordering::Relaxed),
-    })
-}
-
-#[derive(Deserialize)]
-pub struct VideoSleepModeParams {
-    pub duration: i32,
-}
-
-pub fn set_video_sleep_mode(params: VideoSleepModeParams) -> Result<Value> {
-    let duration = if params.duration < 0 { -1 } else { params.duration };
-    VIDEO_SLEEP_DURATION.store(duration, Ordering::Relaxed);
-    VIDEO_SLEEP_ENABLED.store(duration >= 0, Ordering::Relaxed);
-    info!("Video sleep mode set: duration={}", duration);
-    Ok(Value::Null)
 }
 
 pub async fn get_video_log_status() -> Result<String> {

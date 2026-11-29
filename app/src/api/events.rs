@@ -38,7 +38,6 @@ pub async fn emit(method: &str, params: impl Serialize) {
 }
 
 pub async fn broadcast_usb_state(state: String) {
-    let _ = super::handlers::usb::set_usb_state(state.clone());
     emit("usbState", state).await;
 }
 

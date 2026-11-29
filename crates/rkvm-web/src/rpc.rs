@@ -180,14 +180,11 @@ fn is_blocked(reason: &str, method: &str) -> bool {
         "video" => matches!(
             method,
             "setStreamQualityFactor"
-                | "setVideoCodecPreference"
                 | "getEDID"
                 | "setEDID"
                 | "getHostDisplayIdleMode"
                 | "setHostDisplayIdleMode"
                 | "getVideoLogStatus"
-                | "getVideoSleepMode"
-                | "setVideoSleepMode"
                 | "getVideoState"
         ),
         _ => false,

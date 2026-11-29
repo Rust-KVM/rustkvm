@@ -38,7 +38,7 @@ RustKVM 把一块 RK3588 开发板变成 **IP-KVM**：将它的 HDMI 输入和 U
 
 ## 功能
 
-- **硬件加速视频**：GStreamer + MPP（`mpph264enc` / `mpph265enc`）H.264 / H.265 编码，默认 60 fps，支持 VBR / CBR / AVBR
+- **硬件加速视频**：GStreamer + MPP（`mpph264enc`）H.264 编码，默认 60 fps，支持 VBR / CBR / AVBR（H.265 编码器可用 `--video-encoder h265` 选择，但 WebRTC 目前只协商 H.264）
 - **零拷贝推流**：编码帧以 `bytes::Bytes` 直接进入 WebRTC RTP，无逐帧内存拷贝
 - **WebRTC 低延迟**：Opus 音频、WebSocket 信令（trickle ICE）、视频管线崩溃后自动退避重启
 - **USB HID**：键盘 + 绝对 / 相对鼠标，二进制 HID-RPC 走可靠与不可靠两类数据通道
@@ -60,7 +60,7 @@ RustKVM 把一块 RK3588 开发板变成 **IP-KVM**：将它的 HDMI 输入和 U
 | **视频画面** | 目标机实时画面，点击即接管键鼠，可切换绝对 / 相对指针 |
 | **工具栏** | 全屏、Ctrl+Alt+Del、画质增减、设备音频、OCR 复制屏幕文字、串口终端、重启、设置 |
 | **状态指示** | 目标机上报的 Caps / Num / Scroll Lock 指示灯 |
-| **设置抽屉** | 功能开关、虚拟介质、USB 设备、视频编码与休眠、EDID、键盘布局、网络、WoL、MQTT、屏幕旋转与背光、SSH 公钥、密码、日志级别、关于 |
+| **设置抽屉** | 功能开关、虚拟介质、USB 设备、EDID、键盘布局、网络、WoL、MQTT、SSH 公钥、密码、日志级别、关于 |
 | **高级设置** | ATX / DC 电源、扩展板、键盘宏、串口控制台、TLS、Tailscale、云、开发者模式、恢复出厂 |
 
 ## 与同类项目对比

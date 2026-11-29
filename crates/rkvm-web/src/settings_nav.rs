@@ -35,7 +35,6 @@ const PAGES: &[(Page, &str, &str, IconName)] = &[
 const SECTIONS: &[(&str, Page, &str, &str)] = &[
     ("appearance", Page::General, "外观", "Appearance"),
     ("language", Page::General, "语言", "Language"),
-    ("codec", Page::Video, "视频编码", "Video codec"),
     ("edid", Page::Video, "EDID", "EDID"),
     ("layout", Page::Input, "键盘布局", "Keyboard layout"),
     ("usb", Page::Input, "USB 设备", "USB devices"),
