@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
@@ -8,16 +7,6 @@ use tokio::time::{MissedTickBehavior, interval};
 use tracing::{debug, info, warn};
 
 use crate::error::{Error, Result};
-
-static LAST_SYNC_UNIX_SECS: AtomicI64 = AtomicI64::new(0);
-
-pub fn is_time_synced() -> bool {
-    LAST_SYNC_UNIX_SECS.load(Ordering::Relaxed) > 0
-}
-
-pub fn last_sync_unix_secs() -> i64 {
-    LAST_SYNC_UNIX_SECS.load(Ordering::Relaxed)
-}
 
 /// An HTTP `Date` header has one-second resolution, so it can only tell that
 /// the clock is badly wrong (no RTC battery, NTP blocked). Within this margin
@@ -118,7 +107,6 @@ pub async fn sync_time_once() -> Result<()> {
         } else {
             debug!(offset_ms = offset.num_milliseconds(), url = %u, "clock agrees with HTTP Date");
         }
-        LAST_SYNC_UNIX_SECS.store(dt.timestamp(), Ordering::Relaxed);
         return Ok(());
     }
 
