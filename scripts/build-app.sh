@@ -31,8 +31,13 @@ cargo build -Z build-std=std,panic_abort --locked --release \
     --target "$TARGET" -p rustkvm --bin rustkvm_app
 
 version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n1)
-rev=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-dirty=$(git status --porcelain --untracked-files=no 2>/dev/null | grep -q . && echo "-dirty" || true)
+if [ -n "${GIT_REVISION:-}" ]; then
+    rev=$GIT_REVISION # from devkit.sh, already carries -dirty
+    dirty=
+else
+    rev=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+    dirty=$(git status --porcelain --untracked-files=no 2>/dev/null | grep -q . && echo "-dirty" || true)
+fi
 
 mkdir -p "$OUT"
 cp "target/$TARGET/release/rustkvm_app" "$OUT/$ASSET"

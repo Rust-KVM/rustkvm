@@ -1,0 +1,75 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:       userdata
+# Default-Start:  S
+# Description:    Mount the userdata partition on /userdata
+### END INIT INFO
+
+# /userdata is the userdata partition itself, mounted here. The stock initramfs
+# would instead stack an overlayfs over the rootfs with its upper directory on
+# userdata, but that overlay stops mounting as soon as the rootfs partition is
+# rewritten (overlayfs: "failed to verify upper root origin"): the device then
+# boots the bare rootfs and every setting seems wiped, and a working overlay
+# lets stale copies of system files shadow an updated rootfs. The image ships
+# /etc/.overlayfs.disabled so the initramfs leaves the partition alone.
+
+MNT=/userdata
+
+log() { echo "userdata: $*" >/dev/kmsg; }
+
+find_part() {
+	for f in /sys/class/block/*/uevent; do
+		if grep -qx PARTNAME=userdata "$f"; then
+			echo "/dev/$(basename "$(dirname "$f")")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Data written under the old overlay lives in <part>/root/userdata. Move it to
+# the top of the partition once; the rest of the old upper directory (copies of
+# system files) is kept aside, never applied.
+migrate_overlay() {
+	old=$MNT/root
+	[ -d "$old/userdata" ] || return 0
+	[ -e "$MNT/rustkvm" ] && return 0
+	log "moving data out of the old overlay upper directory"
+	for f in "$old"/userdata/* "$old"/userdata/.[!.]*; do
+		[ -e "$f" ] || continue
+		mv "$f" "$MNT/" || return 1
+	done
+	rmdir "$old/userdata"
+	mkdir -p "$MNT/.overlay-old"
+	mv "$old" "$MNT/.overlay-old/root"
+	[ -d "$MNT/work" ] && mv "$MNT/work" "$MNT/.overlay-old/work"
+	sync
+}
+
+start() {
+	mountpoint -q $MNT && return 0
+	dev=$(find_part) || {
+		log "no userdata partition, keeping $MNT on the rootfs"
+		return 0
+	}
+	mkdir -p $MNT
+	fsck.ext4 -p "$dev" >/dev/null 2>&1
+	mount -t ext4 -o noatime "$dev" $MNT || {
+		log "cannot mount $dev on $MNT"
+		return 1
+	}
+	# The image ships a small filesystem; grow it to the partition once.
+	if [ ! -f $MNT/.resized ] && [ ! -f $MNT/.ext4.resized ]; then
+		resize2fs "$dev" >/dev/null 2>&1 && touch $MNT/.resized
+	fi
+	migrate_overlay || log "moving the old overlay data failed"
+}
+
+case "$1" in
+start | "") start ;;
+stop | restart | reload | force-reload | status) ;;
+*)
+	echo "Usage: $0 start" >&2
+	exit 3
+	;;
+esac
