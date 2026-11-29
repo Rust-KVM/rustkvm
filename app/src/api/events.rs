@@ -5,7 +5,7 @@ use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 
 use crate::hardware::usb::KeyboardState as HidKeyboardState;
-use crate::webrtc::{get_current_session, get_rpc_channel};
+use crate::webrtc::get_rpc_channel;
 
 /// Sends a JSON-RPC notification on one RPC data channel.
 pub async fn notify(channel: &RTCDataChannel, method: &str, params: Value) -> anyhow::Result<()> {
@@ -18,7 +18,8 @@ pub async fn notify(channel: &RTCDataChannel, method: &str, params: Value) -> an
 /// nobody is connected, or before the RPC channel opens, are dropped: the
 /// channel's open handler pushes the full state again.
 pub async fn emit(method: &str, params: impl Serialize) {
-    let Some(session_id) = get_current_session().await else { return };
+    let Some(app_state) = crate::web::global_app_state() else { return };
+    let Some(session_id) = app_state.get_current_session().await else { return };
     let Some(channel) = get_rpc_channel(&session_id) else { return };
     if channel.ready_state() != RTCDataChannelState::Open {
         debug!(method, "event dropped: RPC channel not open");

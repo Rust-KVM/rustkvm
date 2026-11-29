@@ -55,11 +55,11 @@ RustKVM is a KVM-over-IP RK3588 appliance: a Rust backend (device binary) servin
 
 | Concern         | Crate / Module                                                  |
 | --------------- | --------------------------------------------------------------- |
-| Web server      | `salvo` (routes, middleware, static, Socket.IO)                 |
+| Web server      | `salvo` (routes, middleware, static, WebSocket)                 |
 | Frontend        | `rkvm-web` — Leptos 0.8 CSR, built with Trunk, embedded via rust-embed |
 | Video           | `gstreamer` + Rockchip MPP (H.264/H.265 HW encode)              |
 | Streaming       | `webrtc` crate (peer connections, data channels)                |
-| Signaling       | `socketioxide` (Socket.IO)                                      |
+| Signaling       | WebSocket `/webrtc/signaling/client` (`web/webrtc_handlers.rs`) |
 | TLS             | `rustls` + `rcgen` (self-signed, generated at startup)          |
 | mDNS            | `rkvm-net::mdns` (wraps `mdns-sd`)                              |
 | Wake-on-LAN     | `rkvm-net::wol`                                                 |
@@ -106,7 +106,6 @@ lib.rs                   # module roots (see below)
 │   ├── ratelimit.rs     # login exponential backoff
 │   ├── device.rs        # device endpoints (robots.txt, info, cloud state, JPEG screenshot, `POST /device/rpc` JSON-RPC over HTTP, `GET /device/health`)
 │   ├── storage.rs       # virtual-media upload / list
-│   ├── socket.rs        # Socket.IO signaling namespace (join, signal, ice-candidate)
 │   ├── webrtc_handlers.rs # offer/answer + signaling glue
 │   ├── pprof.rs         # `/debug/pprof` (dev only)
 │   └── types.rs
@@ -127,8 +126,8 @@ lib.rs                   # module roots (see below)
 │   └── v4l2.rs          # Capture-node G_FMT/QUERY_DV_TIMINGS, source-change events, hdmirx HPD pulse
 ├── cloud/               # CloudManager singleton via `get_cloud_manager()`; OIDC, WebSocket relay
 ├── middleware.rs        # Auth hoop (noPassword/password/cookie), dev mode
-├── state.rs             # AppState (sessions, sockets, ICE queue)
-├── session.rs           # WebRTC session lifecycle (signaling lives in web/socket.rs + web/webrtc_handlers.rs)
+├── state.rs             # AppState: sessions, the one current session (takeover), per-connection signaling channels
+├── session.rs           # WebRTC session lifecycle (signaling lives in web/webrtc_handlers.rs and cloud/websocket.rs)
 ├── data_channel.rs      # WebRTC routes: rpc, disk, terminal, serial, hidrpc(+variants), upload_*, cdcacm
 ├── tls.rs               # Self-signed certs via rcgen
 ├── terminal.rs          # web terminal: /bin/sh on a PTY (`AsyncFd`), one ordered output task per data channel, shell reaped on close
@@ -247,7 +246,7 @@ trunk serve                  # local dev server on :9000 (Trunk.toml)
 
 ### Backend ⇄ frontend contract
 - **HTTP REST** — Salvo router (`web/routes.rs`: protected/public/developer/static)
-- **Socket.IO** — real-time signaling (join, signal, ice-candidate, offer)
+- **WebSocket signaling** — `/webrtc/signaling/client`: `offer` / `answer` / `new-ice-candidate`; device candidates are pushed as they are gathered. `POST /webrtc/session` is the non-trickle variant (answer waits for ICE gathering)
 - **WebRTC** — video streaming (zero-copy `Bytes`) + JSON-RPC + binary HID-RPC over data channels
 - **JSON-RPC 2.0** — 120+ method registrations in `api/registry_builder.rs`
 - **Shared types** — request/response/event and HID framing come from `rkvm-proto`, depended on by both sides
@@ -332,7 +331,7 @@ ssh root@<device_ip>
 8. **Ctrl socket** — `hardware::native::socket::init_ctrl_socket()` MUST be called from `main.rs` after `tls::init()`; otherwise every native bridge call logs `ctrl socket not initialized`. The LVGL companion binary listens on `/var/run/rustkvm_ctrl.sock` (Unix `SEQPACKET`).
 9. **Version reporting** — use `version::built_app_version()` and `version::VersionInfo`. Never hard-code version strings in event payloads.
 10. **Frontend is a separate crate** — `rkvm-web` is workspace-excluded with its own `Cargo.lock`/toolchain. Build it with Trunk first; the app embeds `crates/rkvm-web/dist/` at compile time, so stale/missing `dist/` ships stale UI. The old `client/static` upstream-Go SPA mirror no longer exists.
-11. **Module tree is authoritative** — check `lib.rs` / `mod.rs` before re-adding modules. Do not reintroduce without a real call-site: `hardware::serial`, `fuse`, `hardware::manager`, `hardware::usb::jiggler`, `util`, `web.rs` (→ `web/`), `jsonrpc.rs` (→ `api/`), `app::mdns` (→ `rkvm-net`), `ota/` (→ `version.rs`), `hardware::native::process`, `rkvm_core::lock`, `rkvm_net::mdns::utils`, `signaling` (signaling now lives in `web/socket.rs` + `web/webrtc_handlers.rs`).
+11. **Module tree is authoritative** — check `lib.rs` / `mod.rs` before re-adding modules. Do not reintroduce without a real call-site: `hardware::serial`, `fuse`, `hardware::manager`, `hardware::usb::jiggler`, `util`, `web.rs` (→ `web/`), `jsonrpc.rs` (→ `api/`), `app::mdns` (→ `rkvm-net`), `ota/` (→ `version.rs`), `hardware::native::process`, `rkvm_core::lock`, `rkvm_net::mdns::utils`, `signaling` (signaling now lives in `web/webrtc_handlers.rs`), `web/socket.rs` (Socket.IO signaling: no client used it), `webrtc::CURRENT_SESSION` (the current session lives only in `AppState`).
 12. **Conservative dep pins** documented in root `Cargo.toml` (post-`cargo update`):
     - `reqwest = 0.12.x` (latest 0.12.28) — `0.13` requires TLS-feature migration; `rustls` feature in 0.13 pulls aws-lc-rs (aarch64 cross-compile hazard).
     - `webrtc = 0.17.1` — latest stable; `0.20.0-alpha.1` is alpha-only.

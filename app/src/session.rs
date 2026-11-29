@@ -6,6 +6,9 @@ use webrtc::data_channel::RTCDataChannel;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 
+/// Upper bound on waiting for host and server-reflexive candidates.
+const GATHERING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Clone)]
 pub struct Session {
     pub id: Arc<str>,
@@ -43,7 +46,14 @@ impl Session {
     }
 
     #[tracing::instrument(skip_all, fields(session = %self.id))]
-    pub async fn exchange_offer(&self, offer_str: &str) -> anyhow::Result<String> {
+    /// Applies a base64 JSON offer and returns the base64 JSON answer. With
+    /// `wait_for_candidates` the answer carries every local ICE candidate, for
+    /// signaling paths that cannot trickle them afterwards (`POST /webrtc/session`).
+    pub async fn exchange_offer(
+        &self,
+        offer_str: &str,
+        wait_for_candidates: bool,
+    ) -> anyhow::Result<String> {
         use base64::Engine as _;
         use base64::engine::general_purpose;
 
@@ -56,7 +66,16 @@ impl Session {
 
             let answer = peer_conn.create_answer(None).await?;
 
+            let mut gathered = peer_conn.gathering_complete_promise().await;
             peer_conn.set_local_description(answer).await?;
+            if wait_for_candidates
+                && tokio::time::timeout(GATHERING_TIMEOUT, gathered.recv()).await.is_err()
+            {
+                tracing::warn!(
+                    "ICE gathering for session {} timed out; answering with what we have",
+                    self.id
+                );
+            }
 
             if let Some(local_desc) = peer_conn.local_description().await {
                 let local_desc_bytes = serde_json::to_vec(&local_desc)?;

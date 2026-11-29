@@ -225,15 +225,13 @@ impl CloudWebSocketClient {
             anyhow::anyhow!("Failed to create WebRTC session: {}", e)
         })?;
 
-        let answer = session.exchange_offer(&request.sd).await.map_err(|e| {
+        let answer = session.exchange_offer(&request.sd, false).await.map_err(|e| {
             error!("Failed to exchange SDP offer: {}", e);
             anyhow::anyhow!("Failed to exchange SDP offer: {}", e)
         })?;
 
-        crate::webrtc::handle_session_takeover(app_state.clone(), &session.id).await;
-
         app_state.add_session(session.clone()).await;
-        app_state.set_current_session(Some(session.id.clone())).await;
+        crate::webrtc::handle_session_takeover(app_state.clone(), &session.id).await;
 
         self.send_session_response(&answer, &session.id).await?;
 

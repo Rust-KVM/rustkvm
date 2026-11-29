@@ -14,15 +14,9 @@ mod device;
 mod pprof;
 mod ratelimit;
 mod routes;
-mod socket;
 mod storage;
 mod types;
 mod webrtc_handlers;
-
-pub(super) mod sio {
-    pub use socketioxide::SocketIo;
-    pub use socketioxide::extract::{AckSender, Data, SocketRef, State};
-}
 
 static GLOBAL_APP_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
 
@@ -30,7 +24,7 @@ pub fn get_global_app_state() -> &'static Arc<AppState> {
     GLOBAL_APP_STATE.get().expect("Global app state not initialized")
 }
 
-pub(super) fn global_app_state() -> Option<Arc<AppState>> {
+pub(crate) fn global_app_state() -> Option<Arc<AppState>> {
     GLOBAL_APP_STATE.get().cloned()
 }
 
@@ -41,18 +35,13 @@ pub async fn init() -> Result<JoinHandle<()>> {
         .set(app_state.clone())
         .map_err(|_| anyhow::anyhow!("Failed to initialize global AppState"))?;
 
-    let (layer, io) = sio::SocketIo::builder().with_state(app_state.clone()).build_layer();
-
-    io.ns("/", socket::handle_session_connect);
-
     let app = Router::new()
         .hoop(routes::security_headers_hoop)
         .push(Router::with_path("/robots.txt").get(device::handle_robots_txt))
         .push(routes::init_protected_routes().await?)
         .push(routes::init_public_routes().await?)
         .push(routes::init_developer_routes().await?)
-        .push(routes::init_static_routes().await?)
-        .hoop(layer.compat());
+        .push(routes::init_static_routes().await?);
 
     let doc = OpenApi::new("rustkvm api", "0.0.1").merge_router(&app);
 

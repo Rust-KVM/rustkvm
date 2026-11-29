@@ -11,7 +11,6 @@ use tracing::{debug, info, warn};
 use crate::config::get_config_manager;
 use crate::hardware::native::socket::call_ctrl_action;
 use crate::video::get_video_state;
-use crate::webrtc::get_current_session;
 
 const BACKLIGHT_BRIGHTNESS: &str = "/sys/class/backlight/backlight/brightness";
 
@@ -173,8 +172,7 @@ pub async fn request_display_update(should_wake: bool) -> Result<()> {
         lv_obj_set_state("ui_Home_Footer_Usb_Status_Label", "LV_STATE_USER_2").await;
     }
 
-    let has_session = get_current_session().await.is_some();
-    let active_count = if has_session { 1 } else { 0 };
+    let active_count = crate::webrtc::get_active_session_count();
     lv_label_set_text("ui_Home_Header_Cloud_Status_Label", &format!("{} active", active_count))
         .await;
     lv_img_set_src("ui_Home_Header_Cloud_Status_Icon", "cloud.png").await;

@@ -62,7 +62,7 @@ are both Rust and share one protocol crate.
   `mpph265enc`) in a GStreamer pipeline, 60 fps by default, VBR / CBR / AVBR rate control.
 - **Zero-copy streaming**: encoded frames go from GStreamer into WebRTC RTP as
   `bytes::Bytes` without a per-frame copy.
-- **Low-latency WebRTC** with Opus audio, Socket.IO
+- **Low-latency WebRTC** with Opus audio, WebSocket trickle-ICE
   signaling, and a self-healing video pipeline that restarts with backoff.
 - **Adjustable quality**, codec preference, video sleep mode, and a JPEG screenshot
   endpoint.
@@ -148,7 +148,7 @@ flowchart LR
         RTC --> HID["HID-RPC"]
         HID --> GADGET["USB gadget<br/>HID + mass storage"]
         RPC --> GPIO["ATX / DC power<br/>GPIO, sysfs"]
-        WEB["Salvo HTTPS<br/>REST, Socket.IO, /mcp, /metrics"] --> RPC
+        WEB["Salvo HTTPS<br/>REST, WebSocket signaling, /mcp, /metrics"] --> RPC
         MQTT["MQTT + Home Assistant"] --> RPC
     end
 
@@ -368,7 +368,7 @@ Every endpoint below except the public ones requires a session cookie or an
 | Web UI | `GET /` | Single-page app (embedded) |
 | JSON-RPC over HTTP | `POST /device/rpc` | Call any of the 130+ RPC methods |
 | MCP | `POST /mcp` | Model Context Protocol (Streamable HTTP, JSON responses) |
-| WebRTC | `POST /webrtc/session`, Socket.IO `/` | Video, audio, and the `rpc` / `hidrpc` data channels |
+| WebRTC | `GET /webrtc/signaling/client` (WebSocket), `POST /webrtc/session` | Video, audio, and the `rpc` / `hidrpc` data channels |
 | Screenshot | `GET /device/screenshot` | Current screen as JPEG |
 | Health | `GET /device/health` | `ok` / `degraded` plus issues |
 | Metrics | `GET /metrics` | Prometheus (public) |

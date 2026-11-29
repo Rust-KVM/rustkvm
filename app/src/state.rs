@@ -1,18 +1,24 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use socketioxide::extract::SocketRef;
-use tokio::sync::RwLock;
-use tracing::{debug, warn};
+use tokio::sync::{RwLock, mpsc};
+use tracing::warn;
 
 use crate::session::Session;
 
+/// Live WebRTC sessions and the one that currently owns the device.
+///
+/// "Current" is the session whose offer was accepted last: it receives
+/// device events and takes over from the one before it. There is exactly one
+/// place that records it, here; connection counting for the video pipeline is
+/// separate (`webrtc::get_active_session_count`).
 #[derive(Debug)]
 pub struct AppState {
-    pub sessions: RwLock<HashMap<String, Session>>,
-    pub current_session: RwLock<Option<Arc<str>>>,
-    pub sockets: RwLock<HashMap<String, SocketRef>>,
-    pub websocket_ice_queue: RwLock<HashMap<String, Vec<String>>>,
+    sessions: RwLock<HashMap<String, Session>>,
+    current_session: RwLock<Option<Arc<str>>>,
+    /// Outbound signaling for sessions negotiated over the local WebSocket,
+    /// so device ICE candidates are pushed as soon as they are gathered.
+    signaling: RwLock<HashMap<String, mpsc::UnboundedSender<String>>>,
 }
 
 impl AppState {
@@ -20,18 +26,29 @@ impl AppState {
         Self {
             sessions: RwLock::new(HashMap::new()),
             current_session: RwLock::new(None),
-            sockets: RwLock::new(HashMap::new()),
-            websocket_ice_queue: RwLock::new(HashMap::new()),
+            signaling: RwLock::new(HashMap::new()),
         }
     }
 
+    /// Stores a session. A session already stored under the same id (a second
+    /// offer on one signaling connection) has its peer connection closed.
     pub async fn add_session(&self, session: Session) {
-        let session_id = session.id.clone();
-        self.sessions.write().await.insert(session_id.to_string(), session);
+        let replaced = self.sessions.write().await.insert(session.id.to_string(), session);
+        if let Some(pc) = replaced.and_then(|s| s.peer_connection) {
+            tokio::spawn(async move {
+                if let Err(e) = pc.close().await {
+                    warn!("failed to close replaced peer connection: {e}");
+                }
+            });
+        }
+    }
 
+    /// Makes `session_id` the current session and returns the one it replaces.
+    pub async fn take_over(&self, session_id: Arc<str>) -> Option<Arc<str>> {
         let mut current = self.current_session.write().await;
-        if current.is_none() {
-            *current = Some(session_id);
+        match current.replace(session_id.clone()) {
+            Some(previous) if previous != session_id => Some(previous),
+            _ => None,
         }
     }
 
@@ -51,9 +68,7 @@ impl AppState {
         }
 
         let mut current = self.current_session.write().await;
-        if let Some(ref current_id) = *current
-            && current_id.as_ref() == session_id
-        {
+        if current.as_deref() == Some(session_id) {
             *current = None;
         }
 
@@ -64,35 +79,22 @@ impl AppState {
         self.current_session.read().await.clone()
     }
 
-    pub async fn set_current_session(&self, session_id: Option<Arc<str>>) {
-        *self.current_session.write().await = session_id;
-    }
-
     pub async fn get_session(&self, session_id: &str) -> Option<Session> {
         self.sessions.read().await.get(session_id).cloned()
     }
 
-    pub async fn queue_ice_candidate(&self, session_id: &str, candidate: String) {
-        const MAX_ICE_CANDIDATES: usize = 20;
-
-        let mut queue = self.websocket_ice_queue.write().await;
-        let ice_queue = queue.entry(session_id.to_string()).or_default();
-
-        if ice_queue.len() >= MAX_ICE_CANDIDATES {
-            ice_queue.remove(0);
-            warn!("ICE queue full for session {}, removed oldest candidate", session_id);
-        }
-
-        ice_queue.push(candidate);
+    pub async fn unregister_signaling(&self, session_id: &str) {
+        self.signaling.write().await.remove(session_id);
     }
 
-    pub async fn get_ice_candidates(&self, session_id: &str) -> Vec<String> {
-        let candidates =
-            self.websocket_ice_queue.write().await.remove(session_id).unwrap_or_default();
-        if !candidates.is_empty() {
-            debug!("Retrieved {} ICE candidates for session {}", candidates.len(), session_id);
-        }
-        candidates
+    pub async fn register_signaling(&self, session_id: &str, tx: mpsc::UnboundedSender<String>) {
+        self.signaling.write().await.insert(session_id.to_string(), tx);
+    }
+
+    /// Queues a signaling message for a local WebSocket session. Returns false
+    /// when the session has no local signaling channel (or it has closed).
+    pub async fn send_signaling(&self, session_id: &str, message: String) -> bool {
+        self.signaling.read().await.get(session_id).is_some_and(|tx| tx.send(message).is_ok())
     }
 }
 
