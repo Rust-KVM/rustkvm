@@ -11,7 +11,7 @@ repository  = "https://github.com/Rust-KVM/rustkvm"
 base64      = "0.23"
 console_error_panic_hook = "0.1"
 futures     = { version = "0.3", default-features = false, features = ["std", "async-await"] }
-gloo-net    = { version = "0.7", features = ["http", "websocket"] }
+gloo-net    = { version = "0.8", features = ["http", "websocket"] }
 gloo-timers = { version = "0.4", features = ["futures"] }
 js-sys               = "0.3"
 leptos               = { version = "0.8.22", features = ["csr"] }
