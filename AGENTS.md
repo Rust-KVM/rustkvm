@@ -283,9 +283,11 @@ Toolchain pins live in `ci/devkit/Dockerfile` (and the nightly in `release.yml`)
 ```bash
 ./dev_deploy.sh -r <device_ip> -u root   # one-step
 
-# Manual:
-cargo +stage2 build -Z build-std=std,panic_abort --target aarch64-unknown-linux-gnu -p rustkvm --bin rustkvm_app --release
-scp target/aarch64-unknown-linux-gnu/release/rustkvm_app root@<device_ip>:/userdata/rustkvm/bin/
+# Manual (build in the devkit, then stop / copy / start on the device):
+scripts/devkit.sh run scripts/build-app.sh
+ssh root@<device_ip> /etc/init.d/S99rustkvm stop
+ssh root@<device_ip> 'cat > /userdata/rustkvm/bin/rustkvm_app.new' < out/app/rustkvm_app-aarch64-unknown-linux-gnu
+ssh root@<device_ip> 'chmod +x /userdata/rustkvm/bin/rustkvm_app.new && mv /userdata/rustkvm/bin/rustkvm_app.new /userdata/rustkvm/bin/rustkvm_app && /etc/init.d/S99rustkvm start'
 ```
 
 ### Hardware test loop (maintainer)
@@ -298,7 +300,7 @@ ssh root@<device_ip>
 ```
 `S99rustkvm` runs the app under a small supervisor loop: a crash (release builds abort on panic) is restarted within a second, so the armed watchdog does not reboot the device; a clean exit (SIGTERM) ends the loop. The app logs to `/userdata/rustkvm/log/rustkvm_app.log` (`--log-file`, rotated to `.1` at 8 MB); its stdout/stderr (panic messages, C library output, supervisor notes) go to `rustkvm_app.out`.
 
-**DO NOT use `fuser -k` or `killall -9`** — watchdog may reboot the device. The only exception is recovering from `Text file busy` on redeploy: `killall -9 rustkvm_app; sleep 2` before scp.
+**DO NOT use `fuser -k` or `killall -9`** — the watchdog reboots the device. Copying to `rustkvm_app.new` and renaming it avoids `Text file busy`, so there is no reason to force-kill.
 
 ## Conventions
 
@@ -325,7 +327,7 @@ ssh root@<device_ip>
 4. **Auth middleware** — Salvo hoops auto-call `ctrl.call_next()` on return. Do NOT add it manually.
 5. **Error bodies** — Salvo `StatusError` renders empty on 4xx/5xx. Frontend checks status codes, not body.
 6. **TLS certs** at `/tmp/rustkvm/` — not persisted across reboots.
-7. **Device stability** — `killall -9` triggers watchdog reboot. Use `killall` (SIGTERM) except for the redeploy `Text file busy` case.
+7. **Device stability** — `killall -9` triggers watchdog reboot. Stop the app with `/etc/init.d/S99rustkvm stop` (stops the supervisor, then SIGTERM).
 8. **Version reporting** — use `version::built_app_version()` and `version::VersionInfo`. Never hard-code version strings in event payloads.
 9. **Frontend is a separate crate** — `rkvm-web` is workspace-excluded with its own `Cargo.lock`/toolchain. Build it with Trunk first; the app embeds `crates/rkvm-web/dist/` at compile time, so stale/missing `dist/` ships stale UI. The old `client/static` upstream-Go SPA mirror no longer exists.
 10. **Module tree is authoritative** — check `lib.rs` / `mod.rs` before re-adding modules. Do not reintroduce without a real call-site: `hardware::serial`, `fuse`, `hardware::manager`, `hardware::usb::jiggler`, `util`, `web.rs` (→ `web/`), `jsonrpc.rs` (→ `api/`), `app::mdns` (→ `rkvm-net`), `ota/` (→ `version.rs`), `hardware::native::process`, `rkvm_core::lock`, `rkvm_net::mdns::utils`, `hardware::display` / `hardware::native` (JetKVM LCD + LVGL ctrl socket: no LCD and no native client on RustKVM boards), `signaling` (signaling now lives in `web/webrtc_handlers.rs`), `web/socket.rs` (Socket.IO signaling: no client used it), `webrtc::CURRENT_SESSION` (the current session lives only in `AppState`).
