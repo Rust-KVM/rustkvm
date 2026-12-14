@@ -111,11 +111,10 @@ The web UI is a single-page app served by the device itself.
 
 | Area | What you get |
 | --- | --- |
-| **Video view** | The live target screen. Click to capture keyboard and mouse; switch between absolute and relative pointer. |
-| **Toolbar** | Fullscreen, Ctrl+Alt+Del, stream quality up and down, device audio, OCR copy of on-screen text (on the device NPU, Chinese and English; see docs/vision.md), serial terminal, reboot, settings. |
-| **Status indicators** | Caps / Num / Scroll Lock LEDs reported by the target. |
-| **Settings drawer** | Features (USB emulation, mass storage, jiggler), virtual media, USB devices, EDID, keyboard layout, network (DHCP / static), Wake-on-LAN, MQTT, SSH key, password, log level, About. |
-| **Advanced settings** | ATX and DC power with restore policy, extension selection, keyboard macros, serial console, TLS (self-signed or custom), Tailscale status, cloud, developer mode, factory reset. |
+| **Sidebar** | Remote desktop, device terminal (root shell on the KVM device), settings. Pin it open or let it collapse. |
+| **Video view** | The live target screen. Click to capture keyboard and mouse; a "no signal" card when the host sends no HDMI. |
+| **Toolbar** | Absolute / relative mouse, stream quality, device audio, Ctrl+Alt+Del, OCR copy of on-screen text (on the device NPU, Chinese and English; see docs/vision.md), focus mode, fullscreen, Caps / Num / Scroll Lock LEDs reported by the target. |
+| **Settings** | Searchable pages: General (appearance, language), Video (EDID), Keyboard & mouse (layout, USB devices, macros, jiggler), Virtual media, Network (IP, Wake-on-LAN, MQTT, cloud, Tailscale status), Access & security (password, SSH, HTTPS certificate), Hardware (ATX / DC power, extension), System (reboot, firmware update, log level, developer mode, about, factory reset). |
 
 First launch opens a **setup wizard** where you choose password or no-password mode.
 

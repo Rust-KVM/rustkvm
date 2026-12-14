@@ -11,7 +11,7 @@ Mac (Claude Code Remote Control, ~/Downloads/RustLang/rustkvm)
 Device: ssh root@192.168.1.6        RK3588, dropbear
 ```
 
-- IPs are LAN addresses and may change after a device reboot. `192.168.1.221` is a different host whose SSH host key changed; do not treat it as the device.
+- IPs are LAN addresses: eth1 `192.168.1.6` is stable, eth0 gets `192.168.1.2` by DHCP. `192.168.1.221` is no longer the device.
 - Mac: key `~/.ssh/id_ed25519`, loaded into the keychain / ssh-agent.
 - Windows: `foxx` is an administrator, so authorized keys live in `C:\ProgramData\ssh\administrators_authorized_keys`, not `~/.ssh`. `ssh-copy-id` does not work there; append the public key to that file by hand.
 - Device: keys live in `/userdata/dropbear/.ssh/authorized_keys`.
@@ -19,16 +19,16 @@ Device: ssh root@192.168.1.6        RK3588, dropbear
 
 ## Steps
 
-1. **Build** (in WSL, on the branch under test). If the frontend changed, run `trunk build --release` in `crates/rkvm-web` first, since the app embeds `dist/`.
+1. **Build** (in WSL, on the branch under test) with the devkit container, which builds the frontend and the device binary together:
    ```bash
-   ssh foxx@192.168.1.173 'wsl.exe -e bash -lc "cd /home/foxx/obj/RK3588/jetkvm/rustkvm && git status -sb | head -1 && cargo +stage2 build -Z build-std=std,panic_abort --target aarch64-unknown-linux-gnu -p rustkvm --bin rustkvm_app --release"'
+   scripts/devkit.sh run scripts/build-app.sh
    ```
-   A cold release build takes several minutes.
+   Output: `out/app/rustkvm_app-aarch64-unknown-linux-gnu`. In a git worktree run `scripts/devkit.sh run env GIT_REVISION=<sha> GIT_BRANCH=<name> scripts/build-app.sh`, otherwise the app reports revision `unknown`. A cold build takes several minutes; run it inside tmux.
 2. **Stop the app** through the init script, which stops the supervisor, sends SIGTERM and waits for the clean exit (never `-9`, see below; the device's busybox has no `pkill`):
    ```bash
    ssh root@192.168.1.6 '/etc/init.d/S99rustkvm stop'
    ```
-3. **Copy** `target/aarch64-unknown-linux-gnu/release/rustkvm_app` from WSL to `/userdata/rustkvm/bin/rustkvm_app` on the device (scp from WSL, or via the Mac).
+3. **Copy** the binary to the device: write `/userdata/rustkvm/bin/rustkvm_app.new` (e.g. `ssh root@192.168.1.6 'cat > /userdata/rustkvm/bin/rustkvm_app.new' < file`), then `mv` it over `rustkvm_app`.
 4. **Start**: `ssh root@192.168.1.6 '/etc/init.d/S99rustkvm start'`
 5. **Verify**: tail `/userdata/rustkvm/log/rustkvm_app.log`, and load the web UI at https://192.168.1.6/ (http also serves).
 
@@ -36,7 +36,7 @@ Device: ssh root@192.168.1.6        RK3588, dropbear
 
 ## Caveats
 
-- **Watchdog**: `killall -9` / `fuser -k` on a running `rustkvm_app` reboots the device. Only exception: `Text file busy` on redeploy.
+- **Watchdog**: `killall -9` / `fuser -k` on a running `rustkvm_app` reboots the device. Always stop it with `S99rustkvm stop`; a bare kill also makes the supervisor treat the exit as a crash and restart it.
 - **Strict config**: `/userdata/rustkvm/config.toml` is parsed with `deny_unknown_fields`. A key from a newer or older build crashes startup (deprecated `ai_*` keys are ignored with a warning; others are not). Back the file up (`cp config.toml config.toml.bak.<tag>`) before editing, and remove only the offending key.
 - **Claude Code auto mode on the Mac**: plain `ssh foxx@192.168.1.173 '...'` and `ssh root@192.168.1.6 '...'` are allowed by rules in `~/.claude/settings.json` (rules load only in a new session; do not put options like `-o` before the host, it breaks the prefix match). These get blocked: piping a script into `wsl.exe`, chaining a local command after an ssh command, and running curl from the Mac against the device (curl from the device itself works). cmd.exe quoting is fragile, so a committed deploy script run through one of the allowed prefixes is the preferred next step.
 
