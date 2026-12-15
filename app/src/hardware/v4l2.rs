@@ -104,12 +104,41 @@ pub struct DvTimings {
     pub pixelclock: u64,
 }
 
-/// What the capture node reports at one point in time. `timings` is `None`
-/// when no stable signal is present.
+/// Why the receiver reports no timings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoTimings {
+    /// `ENOLINK`: nothing is driving the input.
+    NoLink,
+    /// `ENOLCK`: a signal is there but the receiver cannot lock to it.
+    NoLock,
+    /// `ERANGE`: the signal is outside what the receiver supports.
+    OutOfRange,
+    /// Any other failure, including no probe at all. Says nothing about the
+    /// signal, so it must not be reported as a lost signal.
+    Unknown,
+}
+
+impl NoTimings {
+    pub fn from_errno(errno: rustix::io::Errno) -> Self {
+        match errno {
+            rustix::io::Errno::NOLINK => Self::NoLink,
+            rustix::io::Errno::NOLCK => Self::NoLock,
+            rustix::io::Errno::RANGE => Self::OutOfRange,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Whether the receiver positively says there is no usable signal.
+    pub fn is_no_signal(self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
+}
+
+/// What the capture node reports at one point in time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureSignal {
     pub format: Option<CaptureFormat>,
-    pub timings: Option<DvTimings>,
+    pub timings: Result<DvTimings, NoTimings>,
 }
 
 impl std::fmt::Display for CaptureSignal {
@@ -127,7 +156,7 @@ impl std::fmt::Display for CaptureSignal {
             None => write!(f, "format unknown")?,
         }
         match self.timings {
-            Some(t) => write!(
+            Ok(t) => write!(
                 f,
                 ", signal {}x{}{} {:.2} MHz",
                 t.width,
@@ -135,7 +164,10 @@ impl std::fmt::Display for CaptureSignal {
                 if t.interlaced { "i" } else { "p" },
                 t.pixelclock as f64 / 1e6
             ),
-            None => write!(f, ", no signal"),
+            Err(NoTimings::NoLink) => write!(f, ", no signal"),
+            Err(NoTimings::NoLock) => write!(f, ", signal not locked"),
+            Err(NoTimings::OutOfRange) => write!(f, ", signal out of range"),
+            Err(NoTimings::Unknown) => write!(f, ", signal unknown"),
         }
     }
 }
@@ -233,7 +265,7 @@ impl CaptureProbe {
     }
 
     pub fn query(&self) -> CaptureSignal {
-        CaptureSignal { format: self.format().ok(), timings: self.timings().ok() }
+        CaptureSignal { format: self.format().ok(), timings: self.timings() }
     }
 
     fn format(&self) -> Result<CaptureFormat> {
@@ -252,13 +284,13 @@ impl CaptureProbe {
         anyhow::bail!("VIDIOC_G_FMT failed for both capture buffer types")
     }
 
-    fn timings(&self) -> Result<DvTimings> {
+    fn timings(&self) -> std::result::Result<DvTimings, NoTimings> {
         // SAFETY: VIDIOC_QUERY_DV_TIMINGS's opcode is built from
         // V4l2DvTimings, which matches the kernel's packed 132-byte struct.
         let t = unsafe { ioctl(&self.fd, Getter::<VIDIOC_QUERY_DV_TIMINGS, V4l2DvTimings>::new()) }
-            .context("VIDIOC_QUERY_DV_TIMINGS")?;
+            .map_err(NoTimings::from_errno)?;
         if t.timing_type != 0 {
-            anyhow::bail!("unsupported DV timing type {}", t.timing_type);
+            return Err(NoTimings::Unknown);
         }
         Ok(parse_bt_timings(&t.data))
     }
@@ -350,5 +382,125 @@ impl RelockWatch {
         self.last_replug = Some(now);
         self.recent.clear();
         RelockVerdict::Replug { events: total, attempt: self.attempts }
+    }
+}
+
+/// What the supervisor should do about the input after one tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalVerdict {
+    /// Frames flow in the mode the receiver reports.
+    Live,
+    /// Frames flow, but the receiver reports another mode that is not yet
+    /// confirmed or whose rebuild is backing off. The capture format is stale,
+    /// so it must not be reported.
+    Settling,
+    /// The receiver switched mode and the pipeline still captures the old one:
+    /// v4l2src keeps streaming in the format it negotiated, so only a rebuild
+    /// picks up the new mode. `attempt` counts rebuilds for this mode.
+    ModeChanged { captured: (u32, u32), timings: DvTimings, attempt: u32 },
+    /// Rebuilds did not pick up the receiver's mode; no more tries until the
+    /// mode changes again. Reported once.
+    ModeStuck { captured: (u32, u32), timings: DvTimings },
+    /// No frames and the receiver says there is no usable signal. `report`
+    /// once that has lasted long enough to tell viewers.
+    NoSignal { report: bool },
+    /// No frames although the receiver reports a signal or cannot say; the
+    /// stall check decides.
+    NoFrames,
+}
+
+/// Combines the receiver's timings, the pipeline's capture size and frame
+/// progress over supervisor ticks. A single failed timings query is common
+/// while the receiver relocks, so a lost signal is only reported after several
+/// ticks in a row, and a mode change only acted on once it holds for two.
+#[derive(Debug, Default)]
+pub struct SignalWatch {
+    no_signal_ticks: u32,
+    mismatch_ticks: u32,
+    episode: Option<(u32, u32)>,
+    attempts: u32,
+    retry_at: Option<Instant>,
+    stuck_reported: bool,
+}
+
+impl SignalWatch {
+    /// Ticks in a row without frames or signal before the loss is reported.
+    pub const LOST_AFTER_TICKS: u32 = 3;
+    /// Ticks in a row the receiver must report another mode before a rebuild.
+    pub const MODE_CONFIRM_TICKS: u32 = 2;
+    /// Rebuilds tried for one receiver mode before giving up on it.
+    pub const MAX_MODE_REBUILDS: u32 = 3;
+    /// Wait after the first rebuild for a mode; doubles with each further one.
+    pub const MODE_RETRY: Duration = Duration::from_secs(10);
+
+    pub fn observe(
+        &mut self,
+        now: Instant,
+        frames_advanced: bool,
+        captured: Option<(u32, u32)>,
+        timings: std::result::Result<DvTimings, NoTimings>,
+    ) -> SignalVerdict {
+        let mismatch = match (captured, timings) {
+            (Some(c), Ok(t))
+                if !t.interlaced && t.width > 0 && t.height > 0 && (t.width, t.height) != c =>
+            {
+                Some((c, t))
+            }
+            _ => None,
+        };
+        match mismatch {
+            Some(_) => self.mismatch_ticks = self.mismatch_ticks.saturating_add(1),
+            None => {
+                self.mismatch_ticks = 0;
+                if captured.is_some() && timings.is_ok() {
+                    self.end_episode();
+                }
+            }
+        }
+
+        if let Some((captured, timings)) = mismatch
+            && self.mismatch_ticks >= Self::MODE_CONFIRM_TICKS
+        {
+            let mode = (timings.width, timings.height);
+            if self.episode != Some(mode) {
+                self.end_episode();
+                self.episode = Some(mode);
+            }
+            if self.attempts >= Self::MAX_MODE_REBUILDS {
+                if !self.stuck_reported {
+                    self.stuck_reported = true;
+                    return SignalVerdict::ModeStuck { captured, timings };
+                }
+            } else if self.retry_at.is_none_or(|at| now >= at) {
+                self.retry_at = Some(now + Self::MODE_RETRY.saturating_mul(1 << self.attempts));
+                self.attempts += 1;
+                self.mismatch_ticks = 0;
+                self.no_signal_ticks = 0;
+                return SignalVerdict::ModeChanged { captured, timings, attempt: self.attempts };
+            }
+        }
+
+        if frames_advanced {
+            self.no_signal_ticks = 0;
+            let rebuilding = mismatch.is_some() && self.attempts < Self::MAX_MODE_REBUILDS;
+            return if rebuilding { SignalVerdict::Settling } else { SignalVerdict::Live };
+        }
+        match timings {
+            Err(reason) if reason.is_no_signal() => {
+                self.no_signal_ticks = self.no_signal_ticks.saturating_add(1);
+                SignalVerdict::NoSignal { report: self.no_signal_ticks >= Self::LOST_AFTER_TICKS }
+            }
+            _ => {
+                self.no_signal_ticks = 0;
+                SignalVerdict::NoFrames
+            }
+        }
+    }
+
+    fn end_episode(&mut self) {
+        self.episode = None;
+        self.attempts = 0;
+        self.retry_at = None;
+        self.stuck_reported = false;
     }
 }
