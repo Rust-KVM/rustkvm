@@ -112,7 +112,8 @@ lib.rs                   # module roots (see below)
 ├── webrtc.rs            # PeerConnection factory, ICE, data channels (incl. cdcacm route)
 ├── video.rs             # GStreamer + MPP pipeline; zero-copy `bytes::Bytes::from_owner(MappedBuffer)`
                          # frames into WebRTC RTP — no per-frame memcpy
-                         # supervisor rebuilds the pipeline when it dies or capture stalls (5s→300s backoff),
+                         # supervisor rebuilds the pipeline when it dies, capture stalls (5s→300s backoff)
+                         # or the source changes mode (`SignalWatch`); "no signal" after 3 ticks without frames,
                          # and replugs HDMI (HPD pulse) on a receiver relock storm; `restartVideoPipeline` RPC
 ├── hardware/
 │   ├── usb/             # HID (keyboard/mouse), storage (virtual media), gadget, descriptors
@@ -121,7 +122,8 @@ lib.rs                   # module roots (see below)
 │   ├── hw.rs            # Hardware probe / capability table, watchdog
 │   ├── jiggler.rs       # Mouse jiggler
 │   ├── tuning.rs        # RK3588 big-core CPU governor / IRQ affinity
-│   └── v4l2.rs          # Capture-node G_FMT/QUERY_DV_TIMINGS, source-change events, hdmirx HPD pulse
+│   └── v4l2.rs          # Capture-node G_FMT/QUERY_DV_TIMINGS, source-change events, hdmirx HPD pulse,
+│                        # SignalWatch (mode-change and lost-signal decisions over supervisor ticks)
 ├── cloud/               # CloudManager singleton via `get_cloud_manager()`; OIDC, WebSocket relay
 ├── middleware.rs        # Auth hoop (noPassword/password/cookie), dev mode
 ├── state.rs             # AppState: sessions, the one current session (takeover), per-connection signaling channels
