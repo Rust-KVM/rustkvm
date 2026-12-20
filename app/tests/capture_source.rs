@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
 use rustkvm::hardware::v4l2::{
-    DvTimings, RelockVerdict, RelockWatch, parse_bt_timings, parse_pix_format,
+    DvTimings, NoTimings, RelockVerdict, RelockWatch, SignalVerdict, SignalWatch, parse_bt_timings,
+    parse_pix_format,
 };
 
 const NV12: u32 = u32::from_le_bytes(*b"NV12");
@@ -94,4 +95,152 @@ fn backoff_resets_after_the_input_settles() {
     assert_eq!(watch.observe(later, 0), RelockVerdict::Quiet);
     let verdicts = storm(&mut watch, later + Duration::from_secs(1), 6);
     assert_eq!(verdicts[5], RelockVerdict::Replug { events: 6, attempt: 1 });
+}
+
+fn mode(width: u32, height: u32) -> Result<DvTimings, NoTimings> {
+    Ok(DvTimings { width, height, interlaced: false, pixelclock: 148_500_000 })
+}
+
+/// One supervisor tick every 2 s, like the video supervisor.
+fn tick(start: Instant, n: u64) -> Instant {
+    start + Duration::from_secs(2 * n)
+}
+
+#[test]
+fn frames_in_the_receivers_mode_are_live() {
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    for n in 0..10 {
+        let v = watch.observe(tick(t, n), true, Some((1920, 1080)), mode(1920, 1080));
+        assert_eq!(v, SignalVerdict::Live);
+    }
+}
+
+#[test]
+fn a_mode_change_with_frames_still_flowing_rebuilds() {
+    // The Pi switched from 640x480 to 1080p; the old pipeline kept capturing
+    // 640x480 frames and nothing rebuilt it.
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    assert_eq!(
+        watch.observe(tick(t, 0), true, Some((640, 480)), mode(640, 480)),
+        SignalVerdict::Live
+    );
+    assert_eq!(
+        watch.observe(tick(t, 1), true, Some((640, 480)), mode(1920, 1080)),
+        SignalVerdict::Settling
+    );
+    let SignalVerdict::ModeChanged { captured, timings, attempt } =
+        watch.observe(tick(t, 2), true, Some((640, 480)), mode(1920, 1080))
+    else {
+        panic!("expected a rebuild");
+    };
+    assert_eq!((captured, (timings.width, timings.height), attempt), ((640, 480), (1920, 1080), 1));
+    // The rebuilt pipeline negotiates, then captures the new mode.
+    assert_eq!(watch.observe(tick(t, 3), true, None, mode(1920, 1080)), SignalVerdict::Live);
+    assert_eq!(
+        watch.observe(tick(t, 4), true, Some((1920, 1080)), mode(1920, 1080)),
+        SignalVerdict::Live
+    );
+}
+
+#[test]
+fn a_single_odd_reading_is_not_a_mode_change() {
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    for n in 0..20 {
+        let timings = if n % 3 == 0 { mode(1280, 720) } else { mode(1920, 1080) };
+        let v = watch.observe(tick(t, n), true, Some((1920, 1080)), timings);
+        assert!(matches!(v, SignalVerdict::Live | SignalVerdict::Settling), "tick {n}: {v:?}");
+    }
+}
+
+#[test]
+fn a_mode_rebuild_that_does_not_take_backs_off_then_gives_up() {
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    let verdicts: Vec<_> = (0..200)
+        .map(|n| watch.observe(tick(t, n), true, Some((640, 480)), mode(1920, 1080)))
+        .collect();
+    let rebuilds: Vec<_> = verdicts
+        .iter()
+        .enumerate()
+        .filter_map(|(n, v)| match v {
+            SignalVerdict::ModeChanged { attempt, .. } => Some((n, *attempt)),
+            _ => None,
+        })
+        .collect();
+    // Confirmed on the second tick, then 10 s and 20 s apart.
+    assert_eq!(rebuilds, vec![(1, 1), (6, 2), (16, 3)]);
+    let stuck: Vec<_> = verdicts
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| matches!(v, SignalVerdict::ModeStuck { .. }))
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(stuck.len(), 1, "{stuck:?}");
+    // Once given up the old format is reported again rather than nothing.
+    assert_eq!(verdicts[199], SignalVerdict::Live);
+}
+
+#[test]
+fn interlaced_modes_are_not_compared() {
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    let interlaced =
+        Ok(DvTimings { width: 1920, height: 1080, interlaced: true, pixelclock: 74_250_000 });
+    for n in 0..10 {
+        assert_eq!(
+            watch.observe(tick(t, n), true, Some((1920, 540)), interlaced),
+            SignalVerdict::Live
+        );
+    }
+}
+
+#[test]
+fn a_short_dropout_is_not_reported_as_lost() {
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    let captured = Some((640, 480));
+    assert_eq!(watch.observe(tick(t, 0), true, captured, mode(640, 480)), SignalVerdict::Live);
+    assert_eq!(
+        watch.observe(tick(t, 1), false, captured, Err(NoTimings::NoLock)),
+        SignalVerdict::NoSignal { report: false }
+    );
+    assert_eq!(watch.observe(tick(t, 2), true, captured, mode(640, 480)), SignalVerdict::Live);
+    assert_eq!(
+        watch.observe(tick(t, 3), false, captured, Err(NoTimings::NoLink)),
+        SignalVerdict::NoSignal { report: false }
+    );
+}
+
+#[test]
+fn a_lasting_loss_is_reported_on_the_third_tick() {
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    let verdicts: Vec<_> = (0..5)
+        .map(|n| watch.observe(tick(t, n), false, Some((1920, 1080)), Err(NoTimings::NoLink)))
+        .collect();
+    assert_eq!(
+        verdicts,
+        vec![
+            SignalVerdict::NoSignal { report: false },
+            SignalVerdict::NoSignal { report: false },
+            SignalVerdict::NoSignal { report: true },
+            SignalVerdict::NoSignal { report: true },
+            SignalVerdict::NoSignal { report: true },
+        ]
+    );
+}
+
+#[test]
+fn an_unexplained_query_failure_is_left_to_the_stall_check() {
+    let mut watch = SignalWatch::default();
+    let t = Instant::now();
+    for n in 0..5 {
+        assert_eq!(
+            watch.observe(tick(t, n), false, Some((1920, 1080)), Err(NoTimings::Unknown)),
+            SignalVerdict::NoFrames
+        );
+    }
 }

@@ -8,7 +8,9 @@ use tracing::{debug, info, warn};
 use webrtc::media::Sample;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 
-use crate::hardware::v4l2::{CaptureProbe, RelockVerdict, RelockWatch, pulse_hotplug};
+use crate::hardware::v4l2::{
+    CaptureProbe, NoTimings, RelockVerdict, RelockWatch, SignalVerdict, SignalWatch, pulse_hotplug,
+};
 use crate::observability::metrics::{
     VIDEO_FRAME_INTERVAL_SECONDS, VIDEO_FRAMES_DROPPED_TOTAL, VIDEO_WRITE_SECONDS,
 };
@@ -383,6 +385,7 @@ struct LiveCheck {
     probe_error_logged: bool,
     relock_events: Option<Arc<AtomicU32>>,
     relock: RelockWatch,
+    signal: SignalWatch,
     last_frames: u64,
     last_progress: Instant,
     stall_restarts: u32,
@@ -396,6 +399,7 @@ impl LiveCheck {
             probe_error_logged: false,
             relock_events: None,
             relock: RelockWatch::default(),
+            signal: SignalWatch::default(),
             last_frames: 0,
             last_progress: Instant::now(),
             stall_restarts: 0,
@@ -486,7 +490,9 @@ impl LiveCheck {
 
     /// Reports the capture format again once frames flow after a lost signal.
     /// The encoder's caps only notify on a change, so a signal that returns
-    /// in the same mode would otherwise stay reported as lost.
+    /// in the same mode would otherwise stay reported as lost. Only called
+    /// when the capture format matches the receiver's mode, so it never
+    /// reports a format the source stopped sending.
     async fn signal_back(&self) {
         if get_video_state().await.error.as_deref() != Some(NO_SIGNAL) {
             return;
@@ -499,10 +505,11 @@ impl LiveCheck {
 
     /// Returns why the running pipeline must be rebuilt, if it must.
     async fn check(&mut self, device: &str) -> Option<String> {
-        let (frames, caps) = {
+        let (frames, caps, captured) = {
             let guard = PIPELINE_MANAGER.lock().await;
             let m = guard.as_ref()?;
-            (m.raw_frames(), m.capture_caps())
+            let captured = m.capture_state().map(|s| (s.width, s.height));
+            (m.raw_frames(), m.capture_caps(), captured)
         };
         if !self.caps_logged
             && let Some(caps) = caps
@@ -517,22 +524,54 @@ impl LiveCheck {
         let probe = self.probe(device);
         self.check_relock().await;
 
-        if frames != self.last_frames {
-            self.last_frames = frames;
-            self.last_progress = Instant::now();
-            self.stall_restarts = 0;
-            self.signal_back().await;
-            return None;
-        }
+        // Queried every tick, not only on a stall: after a mode change the
+        // old pipeline keeps delivering frames in the old format, so frame
+        // progress alone never shows it.
         let signal = match probe {
             Some(p) => tokio::task::spawn_blocking(move || p.query()).await.ok(),
             None => None,
         };
-        // Without a signal there is nothing to capture; wait for it to return.
-        if signal.is_some_and(|s| s.timings.is_none()) {
+        let timings = signal.map_or(Err(NoTimings::Unknown), |s| s.timings);
+        let advanced = frames != self.last_frames;
+        if advanced {
+            self.last_frames = frames;
             self.last_progress = Instant::now();
-            self.signal_lost().await;
-            return None;
+            self.stall_restarts = 0;
+        }
+        match self.signal.observe(std::time::Instant::now(), advanced, captured, timings) {
+            SignalVerdict::Live => {
+                self.signal_back().await;
+                return None;
+            }
+            SignalVerdict::Settling => return None,
+            SignalVerdict::ModeChanged { captured, timings, attempt } => {
+                return Some(format!(
+                    "HDMI source switched to {}x{} while capturing {}x{} (attempt {attempt})",
+                    timings.width, timings.height, captured.0, captured.1
+                ));
+            }
+            SignalVerdict::ModeStuck { captured, timings } => {
+                warn!(
+                    source_width = timings.width,
+                    source_height = timings.height,
+                    capture_width = captured.0,
+                    capture_height = captured.1,
+                    "rebuilding did not pick up the HDMI source's mode; giving up until it changes"
+                );
+                if advanced {
+                    self.signal_back().await;
+                }
+                return None;
+            }
+            // Without a signal there is nothing to capture; wait for it to return.
+            SignalVerdict::NoSignal { report } => {
+                self.last_progress = Instant::now();
+                if report {
+                    self.signal_lost().await;
+                }
+                return None;
+            }
+            SignalVerdict::NoFrames => {}
         }
         let limit = STALL_LIMIT.max(restart_backoff(self.stall_restarts));
         let stalled = self.last_progress.elapsed();
@@ -567,8 +606,9 @@ fn spawn_relock_counter(probe: Arc<CaptureProbe>) -> Arc<AtomicU32> {
 }
 
 /// Keeps the capture pipeline healthy. It rebuilds the pipeline when its bus
-/// loop has died (GStreamer error, EOS, or a failed start at boot) or when
-/// capture stalls while a signal is present, and replugs the HDMI source in
+/// loop has died (GStreamer error, EOS, or a failed start at boot), when
+/// capture stalls while a signal is present, or when the source switches to a
+/// mode the running pipeline does not capture, and replugs the HDMI source in
 /// software when the receiver is stuck in a relock loop. Failed restarts back
 /// off exponentially.
 pub fn spawn_video_supervisor() {
@@ -589,7 +629,7 @@ pub fn spawn_video_supervisor() {
                 if is_video_pipeline_running().await {
                     failures = 0;
                     let Some(reason) = live.check(&video_config.device).await else { continue };
-                    warn!(%reason, "video capture stalled, rebuilding the pipeline");
+                    warn!(%reason, "rebuilding the video pipeline");
                 } else {
                     warn!(failures, "video pipeline is down, restarting");
                 }
