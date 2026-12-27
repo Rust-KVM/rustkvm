@@ -98,9 +98,11 @@ start)
 	mkdir -p $LOG_DIR
 
 	# First boot or wiped userdata: install the binary shipped in the image.
-	if [ ! -f "$APP" ] && [ -f "$FACTORY_APP" ]; then
+	# Synced before the rename: otherwise losing power within the next seconds
+	# leaves an empty binary, which the shell "runs" successfully forever after.
+	if [ ! -s "$APP" ] && [ -f "$FACTORY_APP" ]; then
 		mkdir -p "$(dirname "$APP")"
-		cp "$FACTORY_APP" "$APP.tmp" && mv "$APP.tmp" "$APP"
+		cp "$FACTORY_APP" "$APP.tmp" && sync && mv "$APP.tmp" "$APP"
 	fi
 
 	if [ ! -f "$APP" ]; then
