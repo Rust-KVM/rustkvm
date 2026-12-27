@@ -2,12 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gloo_timers::callback::Timeout;
-use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos::{ev, html};
 use rkvm_proto::jsonrpc::{EVENT_VIDEO_INPUT_STATE, VIDEO_ERROR_NO_SIGNAL};
 use serde_json::{Value, json};
-use web_sys::HtmlVideoElement;
+use web_sys::HtmlAudioElement;
 
 use crate::hid::{MouseMode, Session};
 use crate::net::{peer, rest};
@@ -38,6 +38,7 @@ pub fn App() -> impl IntoView {
     let i = crate::i18n::provide();
     let theme = crate::theme::provide();
     let video_ref = NodeRef::<html::Video>::new();
+    let audio_ref = NodeRef::<html::Audio>::new();
 
     let checking = RwSignal::new(true);
     // Set once the page knows no sign-in is needed; an effect below connects.
@@ -79,7 +80,6 @@ pub fn App() -> impl IntoView {
 
     let rpc_store = StoredValue::new_local(None::<Rc<RpcClient>>);
     let peer_store = StoredValue::new_local(None::<Rc<peer::Peer>>);
-    let video_store = StoredValue::new_local(None::<HtmlVideoElement>);
     let mouse_mode = StoredValue::new_local(Rc::new(Cell::new(false)) as MouseMode);
     let hid_session = StoredValue::new_local(Session::default());
     let hid_attached = StoredValue::new_local(false);
@@ -153,14 +153,15 @@ pub fn App() -> impl IntoView {
         taken_over.set(false);
         conn_state.set("connecting".to_string());
         spawn_local(async move {
-            let Some(video) = video_ref.get_untracked() else {
+            let (Some(video), Some(audio)) = (video_ref.get_untracked(), audio_ref.get_untracked())
+            else {
                 error.set(Some(
                     i.t_now("页面未就绪，请刷新", "Page not ready: reload it").to_string(),
                 ));
                 conn_state.set("error".to_string());
                 return;
             };
-            match peer::connect(&video).await {
+            match peer::connect(&video, &audio).await {
                 Ok(peer) => {
                     let peer = Rc::new(peer);
                     let client = RpcClient::new(peer.rpc.clone());
@@ -184,7 +185,6 @@ pub fn App() -> impl IntoView {
 
                     rpc_store.set_value(Some(client.clone()));
                     peer_store.set_value(Some(peer.clone()));
-                    video_store.set_value(Some(video.clone()));
                     crate::hid::init_channels(&peer);
                     *hid_session.get_value().borrow_mut() = Some((peer.clone(), client.clone()));
                     if !hid_attached.get_value() {
@@ -254,7 +254,7 @@ pub fn App() -> impl IntoView {
                             let enabled =
                                 v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
                             audio_on.set(enabled);
-                            video.set_muted(!enabled);
+                            apply_sound(&audio, enabled);
                         }
                         if let Ok(v) = client.call("getStreamQualityFactor", Value::Null).await
                             && let Some(f) = v.as_f64()
@@ -311,17 +311,31 @@ pub fn App() -> impl IntoView {
         })));
     });
 
+    // The page connects on its own, so sound is often switched on before the
+    // browser allows any; the first click or key press then starts it.
+    let start_sound = move || {
+        if let Some(audio) = audio_ref.get_untracked() {
+            peer::play_audio(&audio);
+        }
+    };
+    let on_click = window_event_listener(ev::click, move |_| start_sound());
+    let on_key = window_event_listener(ev::keydown, move |_| start_sound());
+    on_cleanup(move || {
+        on_click.remove();
+        on_key.remove();
+    });
+
     let toggle_audio = move |_| {
         let Some(client) = rpc_store.get_value() else { return };
         let next = !audio_on.get();
-        let video = video_store.get_value();
+        let audio = audio_ref.get_untracked();
         spawn_local(async move {
             match client.call("setAudioConfig", json!({ "params": { "enabled": next } })).await {
                 Ok(res) => {
                     let enabled = res.get("enabled").and_then(Value::as_bool).unwrap_or(next);
                     audio_on.set(enabled);
-                    if let Some(v) = video {
-                        v.set_muted(!enabled);
+                    if let Some(audio) = audio {
+                        apply_sound(&audio, enabled);
                     }
                 }
                 Err(e) => error.set(Some(e.to_string())),
@@ -632,7 +646,9 @@ pub fn App() -> impl IntoView {
                         node_ref=video_ref
                         autoplay=true
                         playsinline=true
-                        muted=true
+                        // The property: set as an attribute after the element exists,
+                        // it does not mute, and autoplay is refused.
+                        prop:muted=true
                         tabindex="-1"
                         on:mousedown=move |_| {
                             peek.set(false);
@@ -644,6 +660,7 @@ pub fn App() -> impl IntoView {
                             }
                         }
                     ></video>
+                    <audio node_ref=audio_ref prop:muted=true></audio>
 
                     <Show when=move || connected.get() && video_info.get().no_signal>
                         <div class="stage-notice">
@@ -907,6 +924,11 @@ const RECONNECT_TRIES: u32 = 30;
 const SHORT_SESSION_MS: f64 = 30_000.0;
 /// Quick drops in a row after which the page stops reconnecting on its own.
 const MAX_QUICK_DROPS: u32 = 3;
+
+fn apply_sound(audio: &HtmlAudioElement, enabled: bool) {
+    audio.set_muted(!enabled);
+    peer::play_audio(audio);
+}
 
 fn parse_video(p: &Value) -> VideoInfo {
     VideoInfo {
