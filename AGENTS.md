@@ -272,6 +272,7 @@ scripts/devkit.sh            # buildkit | image | shell | run CMD | firmware-ima
 scripts/build-app.sh         # trunk + device binary → out/app/ (binary, .sha256, BUILD_INFO)
 scripts/build-firmware.sh    # sync | patch | build | collect → out/firmware/ (sd + eflasher images)
 scripts/gpl-source-bundle.sh # release source tarball (+ Buildroot legal-info with LEGAL_INFO=1)
+scripts/third-party-licenses.sh # release notices of every linked Rust crate (needs cargo-about)
 scripts/release-firmware.sh  # sign out/firmware checksums and attach them to the draft release
 os/rk3588/manifest.xml       # FriendlyElec SDK projects pinned to exact commits
 os/rk3588/patches/<project>/ # every local SDK change, applied with git apply after a reset

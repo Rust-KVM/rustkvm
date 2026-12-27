@@ -16,9 +16,6 @@ updates:
         update-types: [minor]
     ignore:
       # Manually-pinned for upstream compat / API stability — see Cargo.toml
-      - dependency-name: socketioxide
-      - dependency-name: socketioxide-core
-      - dependency-name: socketioxide-parser-common
       - dependency-name: reqwest
         update-types: [version-update:semver-major]
       - dependency-name: webrtc
