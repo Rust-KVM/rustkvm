@@ -416,6 +416,11 @@ claude mcp add --transport http rustkvm https://rustkvm.local/mcp \
 
 ## Contributing
 
+You do not need a board to help with the web UI: `cd crates/rkvm-web/demo && trunk serve`
+runs it against a simulated device in your browser
+([how](crates/rkvm-web/demo/README.md)). Reports from other RK3588 boards are just as
+useful, see [Supported boards](#supported-boards).
+
 Issues and pull requests are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first:
 the project enforces `rustfmt`, `clippy -D warnings` with no `#[allow]` suppressions,
 `cargo deny`, and integration tests on every PR. Please follow the

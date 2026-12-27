@@ -142,6 +142,9 @@ claude mcp add --transport http rustkvm https://rustkvm.local/mcp \
 
 ## 参与贡献
 
+没有板子也能参与网页开发：`cd crates/rkvm-web/demo && trunk serve` 会在浏览器里用模拟设备运行完整界面
+（[说明](crates/rkvm-web/demo/README.md)）。在其他 RK3588 板子上的测试反馈同样有用，见[支持的板子](#支持的板子)。
+
 欢迎提交 Issue 与 PR，请先阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。
 安全问题请按 [`SECURITY.md`](SECURITY.md) 私下报告。
 

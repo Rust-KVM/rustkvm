@@ -229,6 +229,8 @@ main.rs                  # WASM entry: panic hook + tracing-wasm + mount Leptos 
 └── util.rs
 ```
 
+`crates/rkvm-web/demo/` is a second Trunk page: the same frontend plus `device.js`, a simulated device inside the browser page (`trunk serve` there, no board needed). It builds into `demo/dist` and never ships in the device binary. When the UI calls a new RPC method, add a reply to `rpc` in `device.js`.
+
 Styles live in `crates/rkvm-web/style/` (`tokens.css` → `base.css` → `components.css` → `shell.css` → `panels.css`, linked from `index.html` with `data-trunk rel="css"`). The design rules (tokens, layout, components, copy) are in [`docs/design-system.md`](docs/design-system.md); follow it for any UI change.
 
 ## Frontend

@@ -90,6 +90,9 @@ jobs:
           version: "v0.21.14"
       - name: Build
         run: trunk build --locked
+      - name: Build the demo page
+        working-directory: crates/rkvm-web/demo
+        run: trunk build --locked
 
   deny:
     name: cargo deny
