@@ -35,12 +35,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
-/// Whether two secrets are equal, in time that depends on neither their
-/// content nor (through hashing) their length.
-pub fn secrets_match(presented: &str, stored: &str) -> bool {
-    constant_time_eq(&Sha256::digest(presented.as_bytes()), &Sha256::digest(stored.as_bytes()))
-}
-
 pub fn bearer_token(authorization: &str) -> Option<&str> {
     let (scheme, token) = authorization.split_once(' ')?;
     let token = token.trim();

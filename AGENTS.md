@@ -74,9 +74,9 @@ RustKVM is a KVM-over-IP RK3588 appliance: a Rust backend (device binary) servin
 | HID-RPC         | `app::hidrpc` (binary protocol over WebRTC data channels, zero-copy `KeyboardReport`; codec re-exports `rkvm_proto::hidrpc`) |
 | Observability   | `app::observability` (`rustkvm_app_info` + frame/rpc counters + RPC latency histogram + live log-level reload) |
 | Failsafe        | `app::failsafe` (env/file/crash-log boot detection)             |
-| Rate-limit      | `app::web::ratelimit` (login exponential backoff 5→15m/30m/1h/2h) |
+| Rate-limit      | `app::web::ratelimit` (5 attempts → 15m/30m/1h/2h lock, counted before the password is checked) |
 | Power           | `app::power::{atx,dc}` (GPIO + sysfs)                           |
-| Auth            | `app::middleware` + `app::web::auth` (noPassword/password, bcrypt, rate-limited login; `Authorization: Bearer` API token for agents, sha256-hashed in config via `config::api_token`) |
+| Auth            | `app::middleware` + `app::web::auth` (noPassword/password, bcrypt; every password check goes through `auth::check_password`, which is rate-limited) + `app::web::sessions` (one entry per browser login, `sessions.json`; a live WebRTC session carries its `Login` and is closed when that ends; `Authorization: Bearer` API token for agents, sha256-hashed in config via `config::api_token`) |
 | Cloud           | `app::cloud` (OIDC verifier, WebSocket relay)                   |
 | Hardware        | USB gadget, EDID, watchdog, jiggler, V4L2, CPU tuning           |
 | Logging         | `tracing`                                                       |
@@ -103,7 +103,8 @@ lib.rs                   # module roots (see below)
 ├── web/                 # Salvo router (split by concern)
 │   ├── routes.rs        # protected / public / developer / static
 │   ├── auth.rs          # login (rate-limited), logout, mode switch
-│   ├── ratelimit.rs     # login exponential backoff
+│   ├── ratelimit.rs     # password attempts per address, lock with backoff
+│   ├── sessions.rs      # browser logins (hashed tokens, 7 days, /userdata/rustkvm/sessions.json) and `Login`, who opened a request or WebRTC session
 │   ├── device.rs        # device endpoints (robots.txt, info, cloud state, JPEG screenshot, `POST /device/rpc` JSON-RPC over HTTP, `GET /device/health`)
 │   ├── storage.rs       # virtual-media upload / list
 │   ├── webrtc_handlers.rs # offer/answer + signaling glue
@@ -134,7 +135,7 @@ lib.rs                   # module roots (see below)
 ├── pipeline.rs          # Video/audio pipeline (zero-copy)
 ├── remote_mount.rs      # Remote filesystem mount
 ├── assets.rs            # rust-embed: ClientAssets (../crates/rkvm-web/dist), BuiltinImages (../assets/images)
-├── dev_mode.rs          # Dev mode marker file + SSH keys
+├── dev_mode.rs          # authorized_keys validation (the RPC handlers are in api/handlers/system.rs)
 ├── network.rs           # NetworkConfig, hostname init, 30s state broadcast
 ├── mcp.rs               # MCP server (`POST /mcp`, protected): initialize, tools/list, tools/call → RpcRegistry::call; screenshot returns a JPEG image block
 ├── vision.rs            # readScreenText/findScreenText/waitForText/waitScreenStable: raw NV12 frame → rkvm_vision::Engine (lazy, models in /userdata/rustkvm/vision); last read cached by frame fingerprint
@@ -205,6 +206,7 @@ Protocol types shared by the backend and the WASM frontend (no I/O, no platform 
 
 ```
 lib.rs                   # re-exports hidrpc + jsonrpc
+├── auth.rs              # rules for a new device password
 ├── hidrpc.rs            # binary HID-RPC: VERSION, MessageType, framing, KeyboardReport
 ├── keymap.rs            # DOM code/alias → HID usage, US-layout text → macro steps, key combos
 ├── jsonrpc.rs           # JSON-RPC 2.0 request / response / error / event structs

@@ -23,7 +23,16 @@ pass `-k` to `curl` or trust the certificate explicitly.
 
 On a fresh device `local_auth_mode` is empty and `/device/status` returns
 `{"isSetup": false}`; the web UI then shows the setup wizard (`POST /device/setup`).
-Failed logins are rate-limited with exponential backoff.
+
+New passwords need at least 8 characters and at most 72 bytes. After five wrong passwords
+an address is locked out for 15 minutes, then 30 minutes, 1 hour and 2 hours (HTTP 429 with
+`Retry-After`); every endpoint that takes the password counts towards the same limit.
+Behind a proxy running on the device itself (such as `tailscale serve`) the address comes
+from the last `X-Forwarded-For` entry; from anywhere else that header is ignored.
+
+A login lasts 7 days. Several browsers can be logged in at once and `POST /auth/logout`
+ends only the one that sent it. Changing the password ends all of them. When a login ends,
+or the API token is revoked or replaced, the WebRTC sessions it opened are closed too.
 
 ### API tokens
 
@@ -69,7 +78,7 @@ curl -k https://rustkvm.local/device/rpc -b "authToken=<cookie>" \
 | `GET` | `/webrtc/signaling/client` | WebRTC signaling over WebSocket (trickle ICE; used by the web UI) |
 | `POST` | `/storage/upload` | Upload a virtual-media image |
 | `GET` | `/diagnostics` | Download a diagnostics bundle |
-| `POST` | `/auth/logout` | End the session |
+| `POST` | `/auth/logout` | End this login; others stay |
 | `POST` / `PUT` | `/auth/password-local` | Set or change the device password |
 | `DELETE` | `/auth/local-password` | Remove the password (switch to no-password mode) |
 | `POST` | `/cloud/register` | Register the device with a cloud relay |

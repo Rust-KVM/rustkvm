@@ -84,8 +84,10 @@ pub struct CloudState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebRTCSessionRequest {
     pub sd: String,
-    #[serde(rename = "OidcGoogle")]
-    pub oidc_google: Option<String>,
+    /// Google ID token of the person connecting. Required: an offer without it
+    /// must not open a session.
+    #[serde(rename = "OidcGoogle", alias = "oidcGoogle")]
+    pub oidc_google: String,
     pub ip: Option<String>,
     #[serde(rename = "iceServers")]
     pub ice_servers: Vec<String>,

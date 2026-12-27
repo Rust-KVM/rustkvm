@@ -8,13 +8,20 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::global_app_state;
+use super::sessions::Login;
 use super::types::{WebRTCSessionRequest, WebRTCSessionResponse};
 use crate::state::AppState;
 use crate::webrtc;
 
+/// Set by `auth_middleware`, which every route here is behind.
+fn login_of(depot: &Depot) -> Result<Login, StatusError> {
+    depot.get_typed::<Login>().cloned().map_err(|_| StatusError::unauthorized())
+}
+
 #[endpoint]
 pub(super) async fn handle_webrtc_session(
     req: &mut Request,
+    depot: &mut Depot,
 ) -> Result<Json<WebRTCSessionResponse>, StatusError> {
     info!("Received WebRTC session request");
 
@@ -30,6 +37,7 @@ pub(super) async fn handle_webrtc_session(
         ice_servers: request.ice_servers,
         local_ip: request.ip.and_then(|ip| ip.parse().ok()),
         is_cloud: false,
+        login: login_of(depot)?,
         app_state: app_state.clone(),
     };
 
@@ -46,7 +54,10 @@ pub(super) async fn handle_webrtc_session(
 
     info!("WebRTC session created successfully with id: {}", session.id);
 
-    app_state.add_session(session.clone()).await;
+    app_state.add_session(session.clone()).await.map_err(|e| {
+        warn!("{e}");
+        StatusError::unauthorized()
+    })?;
     webrtc::handle_session_takeover(app_state, &session.id).await;
 
     Ok(Json(WebRTCSessionResponse { sd: answer }))
@@ -55,16 +66,18 @@ pub(super) async fn handle_webrtc_session(
 #[endpoint]
 pub(super) async fn handle_webrtc_signaling_client(
     req: &mut Request,
+    depot: &mut Depot,
     res: &mut Response,
 ) -> Result<(), StatusError> {
     let source = req.remote_addr().to_string();
     let connection_id = Uuid::new_v4().to_string();
+    let login = login_of(depot)?;
 
     info!("WebRTC WebSocket connection from {}", source);
 
     let _ = WebSocketUpgrade::new()
         .upgrade(req, res, |ws| async move {
-            if let Err(e) = handle_webrtc_websocket(ws, connection_id, source).await {
+            if let Err(e) = handle_webrtc_websocket(ws, connection_id, source, login).await {
                 warn!("WebSocket handler error: {}", e);
             }
         })
@@ -77,6 +90,7 @@ async fn handle_webrtc_websocket(
     mut ws: WebSocket,
     connection_id: String,
     source: String,
+    login: Login,
 ) -> Result<()> {
     let device_metadata = serde_json::json!({
         "type": "device-metadata",
@@ -114,7 +128,7 @@ async fn handle_webrtc_websocket(
                 } else if let Ok(text) = msg.as_str()
                     && msg.is_text()
                     && let Err(e) =
-                        handle_webrtc_websocket_message(text, &connection_id, &source, &app_state, &mut ws)
+                        handle_webrtc_websocket_message(text, &connection_id, &source, &login, &app_state, &mut ws)
                             .await
                 {
                     warn!("Failed to handle WebRTC message: {}", e);
@@ -136,6 +150,7 @@ async fn handle_webrtc_websocket_message(
     message: &str,
     connection_id: &str,
     source: &str,
+    login: &Login,
     app_state: &Arc<AppState>,
     ws: &mut WebSocket,
 ) -> Result<()> {
@@ -159,6 +174,7 @@ async fn handle_webrtc_websocket_message(
                 ice_servers: request.ice_servers,
                 local_ip: request.ip.and_then(|ip| ip.parse().ok()),
                 is_cloud: false,
+                login: login.clone(),
                 app_state: app_state.clone(),
             };
 
@@ -170,7 +186,7 @@ async fn handle_webrtc_websocket_message(
                 }
             };
 
-            app_state.add_session(session.clone()).await;
+            app_state.add_session(session.clone()).await?;
 
             match session.exchange_offer(&request.sd, false).await {
                 Ok(answer) => {

@@ -421,8 +421,8 @@ pub fn Settings(
     let submit_password = move |_| {
         pw_msg.set(String::new());
         let (o, n) = (old_pw.get(), new_pw.get());
-        if n.len() < 4 {
-            pw_msg.set(tr("新密码太短", "New password too short").to_string());
+        if let Some(problem) = rest::new_password_error(&n) {
+            pw_msg.set(problem.to_string());
             return;
         }
         if n != confirm_pw.get() {
@@ -441,17 +441,33 @@ pub fn Settings(
             match result {
                 Ok(()) => {
                     no_password.set(false);
+                    // The device ends every open session, this one included;
+                    // the page reconnects with the new login.
                     pw_msg.set(
                         if first {
-                            tr("密码已设置", "Password set")
+                            tr("密码已设置，正在重新连接…", "Password set, reconnecting…")
                         } else {
-                            tr("密码已更新", "Password updated")
+                            tr("密码已更新，正在重新连接…", "Password updated, reconnecting…")
                         }
                         .to_string(),
                     );
                     old_pw.set(String::new());
                     new_pw.set(String::new());
                     confirm_pw.set(String::new());
+                }
+                Err(e) => pw_msg.set(e),
+            }
+        });
+    };
+
+    let sign_out = move |_| {
+        pw_msg.set(String::new());
+        spawn_local(async move {
+            match rest::logout().await {
+                Ok(()) => {
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.location().reload();
+                    }
                 }
                 Err(e) => pw_msg.set(e),
             }
@@ -500,16 +516,16 @@ pub fn Settings(
 
     let reset_config = move |_| {
         if confirm(tr(
-            "要把所有设置恢复为默认值吗？密码、网络和上传的镜像会保留。",
-            "Reset all settings to their defaults? Password, network and uploaded images stay.",
+            "要把所有设置恢复为默认值吗？密码、API 令牌、网络、HTTPS、云服务和上传的镜像会保留。",
+            "Reset all settings to their defaults? Password, API token, network, HTTPS, cloud and uploaded images stay.",
         )) {
             fire(rpc, "resetConfig", Value::Null);
         }
     };
     let factory_reset = move |_| {
         if confirm(tr(
-            "恢复出厂设置会清除设备上的所有数据并重启，确定吗？",
-            "Factory reset: erase all data on the device and reboot?",
+            "恢复出厂设置会清除密码、API 令牌、SSH 公钥、MQTT 和所有其他设置，然后重启。上传的镜像和日志会保留。确定吗？",
+            "Factory reset: erase the password, API token, SSH keys, MQTT and all other settings, then reboot? Uploaded images and logs stay.",
         )) {
             fire(rpc, "factoryReset", Value::Null);
         }
@@ -631,7 +647,7 @@ pub fn Settings(
                             if no_password.get() {
                                 i.t("现在不需要密码就能登录。设置后，打开网页和 API 都要先登录。", "Anyone can sign in right now. With a password, the web page and the API ask for it first.")
                             } else {
-                                i.t("登录网页和调用 API 时需要这个密码。", "Needed to sign in to the web page and the API.")
+                                i.t("登录网页和调用 API 时需要这个密码。修改后，其他浏览器要重新登录。", "Needed to sign in to the web page and the API. Changing it signs out every other browser.")
                             }
                         }}
                     </div>
@@ -674,6 +690,9 @@ pub fn Settings(
                                 }
                             }}
                         </button>
+                        <Show when=move || !no_password.get()>
+                            <button on:click=sign_out>{move || i.t("退出登录", "Sign out")}</button>
+                        </Show>
                         <span class="status">{move || pw_msg.get()}</span>
                     </div>
                 </section>
@@ -1029,7 +1048,7 @@ pub fn Settings(
                     <div class="set-row">
                         <div>
                             <h3>{move || i.t("恢复默认设置", "Reset settings")}</h3>
-                            <div class="hint">{move || i.t("设置恢复为默认值，密码、网络和上传的镜像保留。", "Settings go back to their defaults; password, network and uploaded images stay.")}</div>
+                            <div class="hint">{move || i.t("设置恢复为默认值。密码、API 令牌、网络、HTTPS、云服务和上传的镜像会保留。", "Settings go back to their defaults. Password, API token, network, HTTPS, cloud and uploaded images stay.")}</div>
                         </div>
                         <button type="button" class="tb-danger" on:click=reset_config>
                             {move || i.t("恢复默认", "Reset")}
@@ -1038,7 +1057,7 @@ pub fn Settings(
                     <div class="set-row">
                         <div>
                             <h3>{move || i.t("恢复出厂设置", "Factory reset")}</h3>
-                            <div class="hint">{move || i.t("清除设备上的所有数据（包括密码和镜像）并重启。", "Erases everything on the device, password and images included, and reboots.")}</div>
+                            <div class="hint">{move || i.t("清除密码、API 令牌、SSH 公钥和所有设置，然后重启。上传的镜像和日志会保留。", "Erases the password, API token, SSH keys and all settings, then reboots. Uploaded images and logs stay.")}</div>
                         </div>
                         <button type="button" class="tb-danger" on:click=factory_reset>
                             {move || i.t("恢复出厂", "Factory reset")}

@@ -190,8 +190,8 @@ async fn build_diagnostics_zip() -> Result<Vec<u8>> {
 fn redacted_config_toml(cfg: &Config) -> Result<String> {
     let mut redacted = cfg.clone();
     redacted.cloud_token = None;
-    redacted.local_auth_token = None;
     redacted.hashed_password = None;
+    redacted.api_token_sha256 = None;
     redacted.google_identity = None;
     Ok(toml::to_string_pretty(&redacted)?)
 }

@@ -181,21 +181,18 @@ impl CloudWebSocketClient {
         if let Some(data) = message.get("data") {
             let request: WebRTCSessionRequest = serde_json::from_value(data.clone())?;
 
-            if let Some(oidc_token) = &request.oidc_google {
-                let oidc_auth = OidcAuthenticator::new().await?;
-                let google_identity = oidc_auth.verify_token_skip_client_id(oidc_token).await?;
-
-                let config_manager = get_config_manager();
-                let cfg = config_manager.get().await;
-                let expected = cfg
-                    .google_identity
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("Cloud identity not configured"))?;
-                if expected != &google_identity {
-                    return Err(anyhow::anyhow!("Google identity mismatch"));
-                }
-                debug!("OIDC token verified and identity matched for cloud session");
+            let expected = get_config_manager()
+                .read(|config| config.google_identity.clone())
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Cloud identity not configured"))?;
+            let google_identity = OidcAuthenticator::new()
+                .await?
+                .verify_token_skip_client_id(&request.oidc_google)
+                .await?;
+            if expected != google_identity {
+                return Err(anyhow::anyhow!("Google identity mismatch"));
             }
+            debug!("OIDC token verified and identity matched for cloud session");
 
             self.create_cloud_webrtc_session(request).await?;
         }
@@ -205,6 +202,7 @@ impl CloudWebSocketClient {
 
     async fn create_cloud_webrtc_session(&self, request: WebRTCSessionRequest) -> Result<()> {
         use crate::web::get_global_app_state;
+        use crate::web::sessions::Login;
         use crate::webrtc::{SessionConfig, new_session};
 
         info!("Creating cloud WebRTC session");
@@ -215,6 +213,7 @@ impl CloudWebSocketClient {
             ice_servers: Some(request.ice_servers),
             local_ip: request.ip.and_then(|ip| ip.parse().ok()),
             is_cloud: true,
+            login: Login::Cloud,
             app_state: app_state.clone(),
         };
 
@@ -230,7 +229,7 @@ impl CloudWebSocketClient {
             anyhow::anyhow!("Failed to exchange SDP offer: {}", e)
         })?;
 
-        app_state.add_session(session.clone()).await;
+        app_state.add_session(session.clone()).await?;
         crate::webrtc::handle_session_takeover(app_state.clone(), &session.id).await;
 
         self.send_session_response(&answer, &session.id).await?;

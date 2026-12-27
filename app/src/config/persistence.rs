@@ -11,9 +11,10 @@ const DEFAULT_CONFIG_PATH: &str = "/userdata/rustkvm/config.toml";
 
 /// Top-level keys that older builds wrote and `Config` no longer has: the AI experiment
 /// (`ai_enabled`, `ai_model`, ...) and the device LCD settings (`display_rotation`,
-/// `display_max_brightness`, ...; RustKVM boards have no LCD). Matching keys are dropped
+/// `display_max_brightness`, ...; RustKVM boards have no LCD), and the single login token
+/// (`local_auth_token`; logins now live in `web::sessions`). Matching keys are dropped
 /// with a warning on load so the strict `deny_unknown_fields` check still rejects typos.
-const DEPRECATED_KEY_PREFIXES: &[&str] = &["ai_", "display_"];
+const DEPRECATED_KEY_PREFIXES: &[&str] = &["ai_", "display_", "local_auth_token"];
 
 pub(crate) async fn write_atomic_secret(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {

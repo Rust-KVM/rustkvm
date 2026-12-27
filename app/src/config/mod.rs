@@ -10,6 +10,9 @@ pub mod types;
 pub use manager::ConfigManager;
 pub use types::{Config, DevModeState, KeyboardMacro, KeyboardMacroStep, WakeOnLanDevice};
 
+/// SSH is on while this file exists (`dropbear.sh` checks it too).
+pub(crate) const DEV_MODE_FILE: &str = "/userdata/rustkvm/devmode.enable";
+
 static CONFIG_MANAGER: OnceCell<ConfigManager> = OnceCell::const_new();
 
 pub async fn init_config() -> Result<()> {
@@ -35,14 +38,12 @@ pub fn get_config_manager() -> &'static ConfigManager {
 }
 
 pub async fn get_dev_mode_state() -> Result<DevModeState> {
-    let path = "/userdata/rustkvm/devmode.enable";
-    let enabled = std::path::Path::new(path).exists();
+    let enabled = std::path::Path::new(DEV_MODE_FILE).exists();
     Ok(DevModeState { enabled })
 }
 
 pub async fn set_dev_mode_state(enabled: bool) -> Result<()> {
-    let path = "/userdata/rustkvm/devmode.enable";
-    let p = std::path::Path::new(path);
+    let p = std::path::Path::new(DEV_MODE_FILE);
     if enabled {
         if let Some(dir) = p.parent() {
             tokio::fs::create_dir_all(dir).await.map_err(|e| anyhow!("mkdir failed: {}", e))?;

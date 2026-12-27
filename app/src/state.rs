@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use anyhow::{Result, bail};
 use tokio::sync::{RwLock, mpsc};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::session::Session;
+use crate::web::sessions::Login;
 
 /// Live WebRTC sessions and the one that currently owns the device.
 ///
@@ -32,7 +34,12 @@ impl AppState {
 
     /// Stores a session. A session already stored under the same id (a second
     /// offer on one signaling connection) has its peer connection closed.
-    pub async fn add_session(&self, session: Session) {
+    ///
+    /// Fails, closing the session, when its login ended in the meantime: a
+    /// signaling socket opened before a logout or password change must not
+    /// bring up a new session after it.
+    pub async fn add_session(&self, session: Session) -> Result<()> {
+        let (id, login) = (session.id.clone(), session.login.clone());
         let replaced = self.sessions.write().await.insert(session.id.to_string(), session);
         if let Some(pc) = replaced.and_then(|s| s.peer_connection) {
             tokio::spawn(async move {
@@ -40,6 +47,24 @@ impl AppState {
                     warn!("failed to close replaced peer connection: {e}");
                 }
             });
+        }
+        if !login.is_valid().await {
+            self.remove_session(&id).await;
+            bail!("the login that opened session {id} has ended");
+        }
+        Ok(())
+    }
+
+    /// Closes every session whose login is no longer valid. Call after a
+    /// logout, a password change or a change of the API token.
+    pub async fn close_ended_sessions(&self) {
+        let open: Vec<(Arc<str>, Login)> =
+            self.sessions.read().await.values().map(|s| (s.id.clone(), s.login.clone())).collect();
+        for (id, login) in open {
+            if !login.is_valid().await {
+                info!("Closing session {id}: its login has ended");
+                self.remove_session(&id).await;
+            }
         }
     }
 

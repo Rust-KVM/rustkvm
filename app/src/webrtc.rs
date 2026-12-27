@@ -29,24 +29,15 @@ use crate::pipeline::H264Profile;
 use crate::session::Session;
 use crate::state::AppState;
 use crate::video;
+use crate::web::sessions::Login;
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub ice_servers: Option<Vec<String>>,
     pub local_ip: Option<IpAddr>,
     pub is_cloud: bool,
+    pub login: Login,
     pub app_state: Arc<AppState>,
-}
-
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            ice_servers: None,
-            local_ip: None,
-            is_cloud: false,
-            app_state: Arc::new(AppState::default()),
-        }
-    }
 }
 
 /// High profile, level 5.2: what mpph264enc produces by default.
@@ -272,7 +263,7 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
         }
     });
 
-    let mut session = Session::new(session_id);
+    let mut session = Session::new(session_id, config.login);
     session.peer_connection = Some(Arc::clone(&peer_connection));
     session.video_track = Some(video_track);
     session.audio_track = Some(audio_track);
