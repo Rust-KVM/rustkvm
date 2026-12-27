@@ -156,7 +156,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "type_text",
-            "Type text on the target using the US keyboard layout",
+            "Type text on the target. The keyboard layout in the device settings must match the target's",
             json!({
                 "type": "object",
                 "properties": {

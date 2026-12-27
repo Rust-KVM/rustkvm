@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow, bail};
 
 use crate::hidrpc::{HID_KEY_BUFFER_SIZE, KeyboardMacroStep};
+use crate::layout::KeyboardLayout;
 
 pub fn code_to_modifier(code: &str) -> Option<u8> {
     Some(match code {
@@ -115,6 +116,13 @@ pub fn code_to_usage(code: &str) -> Option<u8> {
         "NumpadDecimal" => 0x63,
         "NumpadEqual" => 0x67,
         "IntlBackslash" => 0x64,
+        "IntlRo" => 0x87,
+        "KanaMode" => 0x88,
+        "IntlYen" => 0x89,
+        "Convert" => 0x8a,
+        "NonConvert" => 0x8b,
+        "Lang1" => 0x90,
+        "Lang2" => 0x91,
         "ContextMenu" => 0x65,
         "F13" => 0x68,
         "F14" => 0x69,
@@ -144,56 +152,6 @@ pub const MOD_RIGHT_META: u8 = 1 << 7;
 
 const KEY_ENTER: u8 = 0x28;
 const KEY_TAB: u8 = 0x2b;
-const KEY_SPACE: u8 = 0x2c;
-
-/// Maps a character to the (modifier, usage) pair that types it on a US
-/// keyboard layout.
-pub fn char_to_keystroke(c: char) -> Option<(u8, u8)> {
-    let unshifted = |usage| Some((0, usage));
-    let shifted = |usage| Some((MOD_LEFT_SHIFT, usage));
-    match c {
-        'a'..='z' => unshifted(0x04 + (c as u8 - b'a')),
-        'A'..='Z' => shifted(0x04 + (c as u8 - b'A')),
-        '1'..='9' => unshifted(0x1e + (c as u8 - b'1')),
-        '0' => unshifted(0x27),
-        '!' => shifted(0x1e),
-        '@' => shifted(0x1f),
-        '#' => shifted(0x20),
-        '$' => shifted(0x21),
-        '%' => shifted(0x22),
-        '^' => shifted(0x23),
-        '&' => shifted(0x24),
-        '*' => shifted(0x25),
-        '(' => shifted(0x26),
-        ')' => shifted(0x27),
-        '\n' => unshifted(KEY_ENTER),
-        '\t' => unshifted(KEY_TAB),
-        ' ' => unshifted(KEY_SPACE),
-        '-' => unshifted(0x2d),
-        '_' => shifted(0x2d),
-        '=' => unshifted(0x2e),
-        '+' => shifted(0x2e),
-        '[' => unshifted(0x2f),
-        '{' => shifted(0x2f),
-        ']' => unshifted(0x30),
-        '}' => shifted(0x30),
-        '\\' => unshifted(0x31),
-        '|' => shifted(0x31),
-        ';' => unshifted(0x33),
-        ':' => shifted(0x33),
-        '\'' => unshifted(0x34),
-        '"' => shifted(0x34),
-        '`' => unshifted(0x35),
-        '~' => shifted(0x35),
-        ',' => unshifted(0x36),
-        '<' => shifted(0x36),
-        '.' => unshifted(0x37),
-        '>' => shifted(0x37),
-        '/' => unshifted(0x38),
-        '?' => shifted(0x38),
-        _ => None,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -203,8 +161,9 @@ pub enum Key {
 
 /// Resolves a key name: a DOM `KeyboardEvent.code` (`KeyA`, `ControlLeft`),
 /// a common alias (`ctrl`, `win`, `esc`, `pgdn`, `f5`), or a single
-/// printable character. Aliases are case-insensitive.
-pub fn resolve_key(name: &str) -> Option<Key> {
+/// printable character, which means the key that carries it on `layout`.
+/// Aliases are case-insensitive.
+pub fn resolve_key(name: &str, layout: KeyboardLayout) -> Option<Key> {
     if let Some(bit) = code_to_modifier(name) {
         return Some(Key::Modifier(bit));
     }
@@ -263,13 +222,13 @@ pub fn resolve_key(name: &str) -> Option<Key> {
     let mut chars = name.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => {
-            char_to_keystroke(c.to_ascii_lowercase()).map(|(_, usage)| Key::Usage(usage))
+            layout.key_for(c.to_ascii_lowercase()).map(|(_, usage)| Key::Usage(usage))
         }
         _ => None,
     }
 }
 
-pub fn parse_combo(combo: &str) -> Result<(u8, [u8; HID_KEY_BUFFER_SIZE])> {
+pub fn parse_combo(combo: &str, layout: KeyboardLayout) -> Result<(u8, [u8; HID_KEY_BUFFER_SIZE])> {
     let mut modifier = 0u8;
     let mut keys = [0u8; HID_KEY_BUFFER_SIZE];
     let mut count = 0;
@@ -277,7 +236,7 @@ pub fn parse_combo(combo: &str) -> Result<(u8, [u8; HID_KEY_BUFFER_SIZE])> {
         if token.is_empty() {
             bail!("empty key in combo {combo:?}");
         }
-        match resolve_key(token) {
+        match resolve_key(token, layout) {
             Some(Key::Modifier(bit)) => modifier |= bit,
             Some(Key::Usage(usage)) => {
                 if keys[..count].contains(&usage) {
@@ -307,22 +266,38 @@ fn press_and_release(
     ]
 }
 
-pub fn combo_to_macro_steps(combo: &str, hold_ms: u16) -> Result<Vec<KeyboardMacroStep>> {
-    let (modifier, keys) = parse_combo(combo)?;
+pub fn combo_to_macro_steps(
+    combo: &str,
+    hold_ms: u16,
+    layout: KeyboardLayout,
+) -> Result<Vec<KeyboardMacroStep>> {
+    let (modifier, keys) = parse_combo(combo, layout)?;
     Ok(press_and_release(modifier, keys, hold_ms, 0).to_vec())
 }
 
-pub fn text_to_macro_steps(text: &str, delay_ms: u16) -> Result<Vec<KeyboardMacroStep>> {
+pub fn text_to_macro_steps(
+    text: &str,
+    delay_ms: u16,
+    layout: KeyboardLayout,
+) -> Result<Vec<KeyboardMacroStep>> {
     let mut steps = Vec::with_capacity(text.len() * 2);
     for (index, c) in text.chars().enumerate() {
-        if c == '\r' {
-            continue;
+        let strokes = match c {
+            '\r' => continue,
+            '\n' => vec![(0, KEY_ENTER)],
+            '\t' => vec![(0, KEY_TAB)],
+            c => layout.keystrokes(c).ok_or_else(|| {
+                anyhow!(
+                    "unsupported character {c:?} at index {index} for keyboard layout {:?}",
+                    layout.code()
+                )
+            })?,
+        };
+        for (modifier, usage) in strokes {
+            let mut keys = [0u8; HID_KEY_BUFFER_SIZE];
+            keys[0] = usage;
+            steps.extend(press_and_release(modifier, keys, delay_ms, delay_ms));
         }
-        let (modifier, usage) = char_to_keystroke(c)
-            .ok_or_else(|| anyhow!("unsupported character {c:?} at index {index}"))?;
-        let mut keys = [0u8; HID_KEY_BUFFER_SIZE];
-        keys[0] = usage;
-        steps.extend(press_and_release(modifier, keys, delay_ms, delay_ms));
     }
     Ok(steps)
 }

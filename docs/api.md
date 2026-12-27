@@ -149,7 +149,7 @@ claude mcp add --transport http rustkvm https://rustkvm.local/mcp \
 | --- | --- |
 | `screenshot` | Capture the current HDMI screen (returned as a JPEG image block) |
 | `get_health` | Video signal, USB gadget, network, failsafe and version state |
-| `type_text` | Type text on the target (US layout, up to 10 000 characters) |
+| `type_text` | Type text on the target (up to 10 000 characters), using the keyboard layout chosen in the settings |
 | `press_combo` | Press a key combination such as `ctrl+alt+delete`, `win+r`, `enter`, `f12` |
 | `mouse_move` | Move the absolute pointer |
 | `mouse_click` | Move the pointer and click `left`, `right` or `middle` |

@@ -327,6 +327,14 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
                             }
                         }
                     }
+                    // The channels only close when ICE gives up ~25 s later; a key held
+                    // when the network dropped would repeat on the host until then.
+                    RTCIceConnectionState::Disconnected
+                        if app_state.get_current_session().await.as_deref()
+                            == Some(&*session_id) =>
+                    {
+                        crate::hidrpc::release_held_input();
+                    }
                     RTCIceConnectionState::Failed | RTCIceConnectionState::Closed => {
                         info!(
                             "ICE Connection State is {:?} for session {}, tearing down",
@@ -430,15 +438,7 @@ pub async fn trigger_video_state_update() {
 }
 
 pub async fn trigger_usb_state_update() {
-    let usb_devices = match crate::api::handlers::usb::get_usb_devices() {
-        Ok(devices) => devices,
-        Err(_) => crate::api::handlers::usb::UsbDevicesResponse {
-            absolute_mouse: true,
-            relative_mouse: false,
-            keyboard: true,
-            mass_storage: true,
-        },
-    };
+    let usb_devices = crate::api::handlers::usb::usb_devices();
     let usb_emulation = crate::api::handlers::usb::get_usb_emulation_state().unwrap_or(false);
     let params = serde_json::json!({
         "devices": usb_devices,

@@ -34,6 +34,11 @@ pub fn get_config_manager() -> &'static ConfigManager {
     CONFIG_MANAGER.get().expect("Config manager not initialized. Call init_config() first.")
 }
 
+/// The config manager, or `None` before [`init_config`] has run.
+pub fn try_get_config_manager() -> Option<&'static ConfigManager> {
+    CONFIG_MANAGER.get()
+}
+
 pub async fn get_dev_mode_state() -> Result<DevModeState> {
     let path = "/userdata/rustkvm/devmode.enable";
     let enabled = std::path::Path::new(path).exists();

@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use parking_lot::RwLock;
 use rkvm_proto::keymap;
+use rkvm_proto::layout::KeyboardLayout;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
@@ -140,12 +141,10 @@ pub fn keypress_report(params: KeypressReportParams) -> Result<Value> {
     Ok(Value::Null)
 }
 
-const KEYBOARD_LAYOUTS: &[&str] = &["us", "uk", "de", "fr", "es", "it", "jp", "kr"];
-
-/// Maps a stored layout to the short code the RPC uses. Older configs (and
-/// the config default) hold locale-style values such as `en_US`; unknown
-/// values fall back to `us` rather than failing.
-pub fn normalize_keyboard_layout(stored: &str) -> &'static str {
+/// Maps a stored layout to one the RPC knows. Older configs (and the config
+/// default) hold locale-style values such as `en_US`; unknown values fall back
+/// to `us` rather than failing.
+pub fn normalize_keyboard_layout(stored: &str) -> KeyboardLayout {
     let lower = stored.trim().to_ascii_lowercase();
     let code = match lower.as_str() {
         "en_us" | "en-us" => "us",
@@ -158,12 +157,20 @@ pub fn normalize_keyboard_layout(stored: &str) -> &'static str {
         "ko_kr" | "ko-kr" => "kr",
         other => other,
     };
-    KEYBOARD_LAYOUTS.iter().copied().find(|l| *l == code).unwrap_or("us")
+    KeyboardLayout::from_code(code).unwrap_or_default()
+}
+
+async fn configured_layout() -> KeyboardLayout {
+    match crate::config::try_get_config_manager() {
+        Some(config) => {
+            config.read(|config| normalize_keyboard_layout(&config.keyboard_layout)).await
+        }
+        None => KeyboardLayout::default(),
+    }
 }
 
 pub async fn get_keyboard_layout() -> Result<String> {
-    let config = crate::config::get_config_manager().get().await;
-    Ok(normalize_keyboard_layout(&config.keyboard_layout).to_string())
+    Ok(configured_layout().await.code().to_string())
 }
 
 #[derive(Deserialize)]
@@ -172,7 +179,7 @@ pub struct KeyboardLayoutParams {
 }
 
 pub async fn set_keyboard_layout(params: KeyboardLayoutParams) -> Result<Value> {
-    if !KEYBOARD_LAYOUTS.contains(&params.layout.as_str()) {
+    if KeyboardLayout::from_code(&params.layout).is_none() {
         return Err(anyhow!("Unsupported keyboard layout: {}", params.layout));
     }
     let layout = params.layout.clone();
@@ -287,6 +294,7 @@ pub async fn set_keyboard_macros(params: KeyboardMacrosParams) -> Result<serde_j
 }
 
 pub async fn execute_keyboard_macro(macro_steps: Vec<serde_json::Value>) -> Result<Value> {
+    let layout = configured_layout().await;
     let mut steps = Vec::with_capacity(macro_steps.len() * 2);
     for (index, value) in macro_steps.into_iter().enumerate() {
         let mut step: crate::config::KeyboardMacroStep = serde_json::from_value(value)
@@ -296,7 +304,7 @@ pub async fn execute_keyboard_macro(macro_steps: Vec<serde_json::Value>) -> Resu
         let (modifier, keys) = if combo.is_empty() {
             (0, [0u8; HID_KEY_BUFFER_SIZE])
         } else {
-            keymap::parse_combo(&combo.join("+"))
+            keymap::parse_combo(&combo.join("+"), layout)
                 .map_err(|e| anyhow!("invalid macro step {index}: {e}"))?
         };
         let hold = u16::try_from(step.delay).unwrap_or(u16::MAX);
@@ -334,7 +342,7 @@ pub async fn type_text(params: TypeTextParams) -> Result<Value> {
         anyhow::bail!("text too long: {chars} characters (max {MAX_TYPE_TEXT_CHARS})");
     }
     let delay = params.delay_ms.unwrap_or(20).clamp(5, 1000);
-    let steps = keymap::text_to_macro_steps(&params.text, delay)?;
+    let steps = keymap::text_to_macro_steps(&params.text, delay, configured_layout().await)?;
     crate::hidrpc::play_macro(true, steps).await?;
     Ok(serde_json::json!({ "typed": chars }))
 }
@@ -348,7 +356,7 @@ pub struct PressComboParams {
 
 pub async fn press_combo(params: PressComboParams) -> Result<Value> {
     let hold = params.hold_ms.unwrap_or(50).clamp(10, 5000);
-    let steps = keymap::combo_to_macro_steps(&params.combo, hold)?;
+    let steps = keymap::combo_to_macro_steps(&params.combo, hold, configured_layout().await)?;
     crate::hidrpc::play_macro(false, steps).await?;
     Ok(Value::Null)
 }

@@ -116,7 +116,8 @@ lib.rs                   # module roots (see below)
                          # or the source changes mode (`SignalWatch`); "no signal" after 3 ticks without frames,
                          # and replugs HDMI (HPD pulse) on a receiver relock storm; `restartVideoPipeline` RPC
 ├── hardware/
-│   ├── usb/             # HID (keyboard/mouse), storage (virtual media), gadget, descriptors
+│   ├── usb/             # HID (keyboard/mouse; one queue + writer thread per /dev/hidgN, held state resent
+│   │                    # after a lost report), storage (virtual media), gadget, descriptors
 │   ├── block_device.rs  # NBD-backed virtual-media block device
 │   ├── edid.rs          # EDID parsing + persistence
 │   ├── hw.rs            # Hardware probe / capability table, watchdog
@@ -206,7 +207,8 @@ Protocol types shared by the backend and the WASM frontend (no I/O, no platform 
 ```
 lib.rs                   # re-exports hidrpc + jsonrpc
 ├── hidrpc.rs            # binary HID-RPC: VERSION, MessageType, framing, KeyboardReport
-├── keymap.rs            # DOM code/alias → HID usage, US-layout text → macro steps, key combos
+├── keymap.rs            # DOM code/alias → HID usage, text → macro steps, key combos
+├── layout.rs            # what each key types per target layout (us, uk, de, fr, es, it, jp, kr), accent keys
 ├── jsonrpc.rs           # JSON-RPC 2.0 request / response / error / event structs
 └── vision.rs            # screen OCR options and result (readScreenText), used by rkvm-vision and the OCR dialog
 ```

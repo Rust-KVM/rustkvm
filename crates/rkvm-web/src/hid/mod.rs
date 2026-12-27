@@ -3,11 +3,13 @@ mod keymap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use gloo_timers::callback::Timeout;
 use js_sys::{ArrayBuffer, Uint8Array};
 use rkvm_proto::hidrpc::{
     Message, new_handshake_message, new_keyboard_report_message, new_mouse_report_message,
     new_pointer_report_message,
 };
+use rkvm_proto::keymap::{MOD_LEFT_META, MOD_LEFT_SHIFT, MOD_RIGHT_META, MOD_RIGHT_SHIFT};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -26,10 +28,51 @@ pub type MouseMode = Rc<Cell<bool>>;
 /// the slot and a lost connection (slot `None`) silently drops input.
 pub type Session = Rc<RefCell<Option<(Rc<Peer>, Rc<RpcClient>)>>>;
 
+/// After a button change the pointer state goes out again at these delays: it
+/// travels on the lossy channel, and a lost release would leave the host dragging
+/// until the pointer moves.
+const BUTTON_REPEAT_MS: [u32; 2] = [30, 120];
+
 #[derive(Default)]
 struct KbState {
     modifiers: u8,
     keys: Vec<u8>,
+}
+
+impl KbState {
+    fn press(&mut self, usage: u8) {
+        if !self.keys.contains(&usage) && self.keys.len() < 6 {
+            self.keys.push(usage);
+        }
+    }
+
+    fn release(&mut self, usage: u8) -> bool {
+        let held = self.keys.contains(&usage);
+        self.keys.retain(|&k| k != usage);
+        held
+    }
+}
+
+/// The pointer as last sent to the host. `buttons` holds only buttons that went
+/// down on the video, not ones pressed in the UI and dragged over it.
+#[derive(Default, Clone, Copy)]
+struct PointerState {
+    relative: bool,
+    x: i32,
+    y: i32,
+    buttons: u8,
+}
+
+impl PointerState {
+    /// Repeats the held state without moving the pointer.
+    fn send(self, peer: &Peer) {
+        let msg = if self.relative {
+            new_mouse_report_message(0, 0, self.buttons)
+        } else {
+            new_pointer_report_message(self.x, self.y, self.buttons)
+        };
+        let _ = peer.hidrpc_unreliable_nonordered.send_with_u8_array(&msg.marshal());
+    }
 }
 
 /// Per-connection setup of the HID channels: binary framing and handshake.
@@ -51,29 +94,38 @@ pub fn init_channels(peer: &Peer) {
 /// Attaches keyboard and mouse listeners. Call once per page; see [`Session`].
 pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) {
     let kb = Rc::new(RefCell::new(KbState::default()));
+    let pointer = Rc::new(Cell::new(PointerState::default()));
     let window: EventTarget = web_sys::window().expect("window").into();
+    let mac = on_mac();
 
     {
         let session = session.clone();
         let kb = kb.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            // Without a connection the keys belong to the page: reload, reconnect.
+            let Some((peer, _)) = session.borrow().clone() else { return };
             if ui_owns_keyboard() {
                 return;
             }
             ev.prevent_default();
             let code = ev.code();
             let mut st = kb.borrow_mut();
+            let mut tapped = None;
             if let Some(bit) = keymap::code_to_modifier(&code) {
                 st.modifiers |= bit;
             } else if let Some(usage) = keymap::code_to_usage(&code) {
-                if !st.keys.contains(&usage) && st.keys.len() < 6 {
-                    st.keys.push(usage);
-                }
+                st.press(usage);
+                // macOS reports no key release while Cmd is down, and Caps Lock
+                // as one event per toggle: both reach the host as a short tap.
+                let cmd_held = st.modifiers & (MOD_LEFT_META | MOD_RIGHT_META) != 0;
+                tapped = (mac && (cmd_held || code == "CapsLock")).then_some(usage);
             } else {
                 return;
             }
-            if let Some((peer, _)) = session.borrow().as_ref() {
-                send_keyboard(peer, &st);
+            send_keyboard(&peer, &st);
+            if let Some(usage) = tapped {
+                st.release(usage);
+                send_keyboard(&peer, &st);
             }
         });
         let _ = window.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref());
@@ -83,29 +135,44 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
         let session = session.clone();
         let kb = kb.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            let peer = session.borrow().as_ref().map(|(peer, _)| peer.clone());
             // A key pressed for the host is always released to it, even if
             // focus moved into the UI while it was held.
-            let local = ui_owns_keyboard();
+            let local = peer.is_none() || ui_owns_keyboard();
             let code = ev.code();
             let mut st = kb.borrow_mut();
             let held = if let Some(bit) = keymap::code_to_modifier(&code) {
                 let held = st.modifiers & bit != 0;
                 st.modifiers &= !bit;
+                // Windows reports only the last release when both Shift keys
+                // were down.
+                if bit & (MOD_LEFT_SHIFT | MOD_RIGHT_SHIFT) != 0 && !ev.shift_key() {
+                    st.modifiers &= !(MOD_LEFT_SHIFT | MOD_RIGHT_SHIFT);
+                }
+                // A key held before Cmd went down lost its release as well.
+                if mac && bit & (MOD_LEFT_META | MOD_RIGHT_META) != 0 {
+                    st.keys.clear();
+                }
                 held
             } else if let Some(usage) = keymap::code_to_usage(&code) {
-                let held = st.keys.contains(&usage);
-                st.keys.retain(|&k| k != usage);
-                held
+                if mac
+                    && code == "CapsLock"
+                    && !local
+                    && let Some(peer) = &peer
+                {
+                    st.press(usage);
+                    send_keyboard(peer, &st);
+                }
+                st.release(usage)
             } else {
                 return;
             };
-            if local && !held {
-                return;
-            }
             if !local {
                 ev.prevent_default();
             }
-            if let Some((peer, _)) = session.borrow().as_ref() {
+            if let Some(peer) = &peer
+                && (held || !local)
+            {
                 send_keyboard(peer, &st);
             }
         });
@@ -114,14 +181,57 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
     }
 
     {
+        // Without focus the page gets no more key or button releases (Alt+Tab, a
+        // system dialog, the lock screen), so everything held is let go here.
+        let session = session.clone();
+        let pointer = pointer.clone();
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            let mut st = kb.borrow_mut();
+            let keys_held = st.modifiers != 0 || !st.keys.is_empty();
+            *st = KbState::default();
+            let held = pointer.get();
+            pointer.set(PointerState { buttons: 0, ..held });
+            let Some((peer, _)) = session.borrow().clone() else { return };
+            if keys_held {
+                send_keyboard(&peer, &st);
+            }
+            if held.buttons != 0 {
+                pointer.get().send(&peer);
+                repeat_pointer_state(&session, &pointer);
+            }
+        });
+        let _ = window.add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref());
+        cb.forget();
+    }
+
+    {
         let session = session.clone();
         let video_for_handler = video.clone();
         let mode = mouse_mode.clone();
         let cb = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let before = pointer.get();
+            // A drag that leaves the video still belongs to the host until the
+            // button is up.
+            let on_video = ev.target().is_some_and(|t| t == *video_for_handler.as_ref());
+            if !on_video && before.buttons == 0 {
+                return;
+            }
+            let down = (ev.buttons() & 0x1f) as u8;
+            let pressed = ev.type_() == "mousedown";
+            let buttons = if pressed { down } else { down & before.buttons };
+            let relative = mode.get();
+            let position = if relative {
+                Some((before.x, before.y))
+            } else {
+                abs_position(&video_for_handler, &ev)
+            };
+            let Some((x, y)) = position else { return };
+            let state = PointerState { relative, x, y, buttons };
+            pointer.set(state);
+
             let Some((peer, _)) = session.borrow().clone() else { return };
-            let buttons = (ev.buttons() & 0x1f) as u8;
-            if mode.get() {
-                if ev.type_() == "mousedown" && !pointer_locked(&video_for_handler) {
+            if relative {
+                if pressed && !pointer_locked(&video_for_handler) {
                     video_for_handler.request_pointer_lock();
                 }
                 let dx = ev.movement_x().clamp(-127, 127) as i8;
@@ -131,14 +241,17 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
                 }
                 let bytes = new_mouse_report_message(dx, dy, buttons).marshal();
                 let _ = peer.hidrpc_unreliable_nonordered.send_with_u8_array(&bytes);
-            } else if let Some((x, y, b)) = abs_position(&video_for_handler, &ev) {
-                let bytes = new_pointer_report_message(x, y, b).marshal();
-                let _ = peer.hidrpc_unreliable_nonordered.send_with_u8_array(&bytes);
+            } else {
+                state.send(&peer);
+            }
+            if buttons != before.buttons {
+                repeat_pointer_state(&session, &pointer);
             }
         });
         let target: &EventTarget = video.as_ref();
-        for name in ["mousemove", "mousedown", "mouseup"] {
-            let _ = target.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref());
+        let _ = target.add_event_listener_with_callback("mousedown", cb.as_ref().unchecked_ref());
+        for name in ["mousemove", "mouseup"] {
+            let _ = window.add_event_listener_with_callback(name, cb.as_ref().unchecked_ref());
         }
         cb.forget();
     }
@@ -165,6 +278,25 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
         let _ = target.add_event_listener_with_callback("wheel", cb.as_ref().unchecked_ref());
         cb.forget();
     }
+}
+
+fn repeat_pointer_state(session: &Session, pointer: &Rc<Cell<PointerState>>) {
+    for delay in BUTTON_REPEAT_MS {
+        let session = session.clone();
+        let pointer = pointer.clone();
+        Timeout::new(delay, move || {
+            if let Some((peer, _)) = session.borrow().as_ref() {
+                pointer.get().send(peer);
+            }
+        })
+        .forget();
+    }
+}
+
+fn on_mac() -> bool {
+    web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .is_some_and(|p| p.starts_with("Mac"))
 }
 
 fn pointer_locked(_video: &HtmlVideoElement) -> bool {
@@ -203,18 +335,19 @@ fn send_keyboard(peer: &Peer, st: &KbState) {
 /// Maps a pointer position on the `<video>` element to the 0..=32767 absolute
 /// range. The element uses `object-fit: contain`, so the picture is centered
 /// and may have bars on two sides; positions are taken relative to the
-/// picture itself and clamped onto its edges when the pointer is on a bar.
-fn abs_position(video: &HtmlVideoElement, ev: &MouseEvent) -> Option<(i32, i32, u8)> {
+/// picture itself and clamped onto its edges when the pointer is on a bar or a
+/// drag has left the element.
+fn abs_position(video: &HtmlVideoElement, ev: &MouseEvent) -> Option<(i32, i32)> {
     let (cw, ch) = (video.client_width() as f64, video.client_height() as f64);
     if cw <= 0.0 || ch <= 0.0 {
         return None;
     }
     let (left, top, w, h) =
         content_rect(cw, ch, video.video_width() as f64, video.video_height() as f64);
-    let rel_x = ((ev.offset_x() as f64 - left) / w).clamp(0.0, 1.0);
-    let rel_y = ((ev.offset_y() as f64 - top) / h).clamp(0.0, 1.0);
-    let buttons = (ev.buttons() & 0x1f) as u8;
-    Some(((rel_x * 32767.0).round() as i32, (rel_y * 32767.0).round() as i32, buttons))
+    let rect = video.get_bounding_client_rect();
+    let rel_x = ((ev.client_x() as f64 - rect.left() - left) / w).clamp(0.0, 1.0);
+    let rel_y = ((ev.client_y() as f64 - rect.top() - top) / h).clamp(0.0, 1.0);
+    Some(((rel_x * 32767.0).round() as i32, (rel_y * 32767.0).round() as i32))
 }
 
 /// The box the picture occupies inside a `cw` x `ch` element under

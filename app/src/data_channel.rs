@@ -330,10 +330,12 @@ async fn setup_hidrpc_channel(channel: Arc<RTCDataChannel>, reliable: bool) {
 
     if reliable {
         let label_close = label.clone();
+        let closed = Arc::downgrade(&channel);
         channel.on_close(Box::new(move || {
             let label = label_close.clone();
+            let closed = closed.clone();
             Box::pin(async move {
-                crate::hidrpc::clear_reliable_channel();
+                crate::hidrpc::clear_reliable_channel(&closed);
                 info!("hidrpc channel '{}' closed", label);
             })
         }));
