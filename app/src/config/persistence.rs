@@ -34,6 +34,9 @@ pub(crate) async fn write_atomic_secret(path: &Path, contents: &[u8]) -> Result<
     file.write_all(contents)
         .await
         .with_context(|| format!("Failed to write temp file: {temp_path:?}"))?;
+    // tokio reports a failed write on flush, not on sync_all: without this a full
+    // disk went unnoticed and the empty temp file replaced the good one.
+    file.flush().await.with_context(|| format!("Failed to write temp file: {temp_path:?}"))?;
     file.sync_all().await.with_context(|| format!("Failed to fsync temp file: {temp_path:?}"))?;
     drop(file);
 
