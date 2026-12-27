@@ -63,6 +63,9 @@ pub fn reboot(params: RebootParams) -> Result<Value> {
 const FACTORY_RESET_FILES: &[&str] = &[
     "/userdata/rustkvm/mqtt-config.toml",
     "/userdata/rustkvm/serialCommandHistory.json",
+    // HTTPS certificates with their private keys.
+    "/userdata/rustkvm/tls/custom.pem",
+    "/userdata/rustkvm/tls/self-signed.pem",
     SSH_KEY_FILE,
     crate::config::DEV_MODE_FILE,
 ];
