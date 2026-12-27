@@ -84,30 +84,20 @@ pub async fn watch(peer: &Peer, cancelled: impl Fn() -> bool) -> Option<String> 
     }
 }
 
-/// Asks the browser to play frames as soon as they decode. By default WebRTC
-/// holds video in a jitter buffer (often 50-150 ms) to smooth playback, which
-/// on a LAN only delays the host's cursor behind the user's hand.
-/// `jitterBufferTarget` is the standard knob; `playoutDelayHint` is Chrome's
-/// older one. Browsers without either simply ignore the extra property.
-/// Audio keeps its buffer: without one it crackles on every late packet.
-fn play_out_immediately(ev: &RtcTrackEvent) {
-    let kind = js_sys::Reflect::get(ev, &"track".into())
-        .and_then(|t| js_sys::Reflect::get(&t, &"kind".into()))
-        .ok()
-        .and_then(|k| k.as_string());
-    if kind.as_deref() != Some("video") {
-        return;
-    }
-    let Ok(receiver) = js_sys::Reflect::get(ev, &"receiver".into()) else {
-        return;
-    };
-    for key in ["jitterBufferTarget", "playoutDelayHint"] {
-        let _ = js_sys::Reflect::set(&receiver, &key.into(), &0.into());
+/// Closes the connection when `connect` gives up, on every way out of it.
+struct CloseOnDrop(Option<RtcPeerConnection>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if let Some(pc) = &self.0 {
+            pc.close();
+        }
     }
 }
 
 pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
     let pc = RtcPeerConnection::new().map_err(js_err("RtcPeerConnection::new"))?;
+    let mut abandoned = CloseOnDrop(Some(pc.clone()));
 
     let tinit = RtcRtpTransceiverInit::new();
     tinit.set_direction(RtcRtpTransceiverDirection::Recvonly);
@@ -117,7 +107,6 @@ pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
     {
         let video = video.clone();
         let on_track = Closure::<dyn FnMut(RtcTrackEvent)>::new(move |ev: RtcTrackEvent| {
-            play_out_immediately(&ev);
             if let Some(stream) = ev.streams().get(0).dyn_ref::<MediaStream>() {
                 video.set_src_object(Some(stream));
             }
@@ -178,7 +167,6 @@ pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
     sink.send(WsMessage::Text(json!({ "type": "offer", "data": { "sd": sd } }).to_string()))
         .await
         .map_err(|e| {
-            pc.close();
             let _ = raw_ws.close();
             format!("send offer: {e}")
         })?;
@@ -234,17 +222,18 @@ pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
         });
     }
 
+    let mut failure =
+        crate::i18n::tr("等待数据通道打开超时", "Timed out waiting for the data channel to open");
     for _ in 0..240 {
         match pc.ice_connection_state() {
             RtcIceConnectionState::Failed | RtcIceConnectionState::Closed => {
-                pc.close();
-                out_tx.close_channel();
-                let _ = raw_ws.close();
-                return Err(crate::i18n::tr("连接失败（ICE）", "ICE connection failed").to_string());
+                failure = crate::i18n::tr("连接失败（ICE）", "ICE connection failed");
+                break;
             }
             _ => {}
         }
         if rpc.ready_state() == RtcDataChannelState::Open {
+            abandoned.0 = None;
             return Ok(Peer {
                 pc,
                 rpc,
@@ -257,11 +246,9 @@ pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
         }
         TimeoutFuture::new(100).await;
     }
-    pc.close();
     out_tx.close_channel();
     let _ = raw_ws.close();
-    Err(crate::i18n::tr("等待数据通道打开超时", "Timed out waiting for the data channel to open")
-        .to_string())
+    Err(failure.to_string())
 }
 
 fn signaling_url() -> Result<String, String> {
