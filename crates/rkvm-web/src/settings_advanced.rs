@@ -515,7 +515,9 @@ pub fn AdvancedSettings(open: RwSignal<bool>, rpc: Rpc, nav: SettingsNav) -> imp
             </Show>
             <For
                 each=move || macros.get()
-                key=|m| m.id.clone()
+                // The whole macro: a row holds a copy of its name and steps, so
+                // an edited macro needs a new row or Run sends the old steps.
+                key=|m| (m.id.clone(), m.name.clone(), m.steps_text.clone())
                 children=move |m: MacroItem| {
                     let (m_edit, m_run) = (m.clone(), m.clone());
                     let (del_id, del_name) = (m.id.clone(), m.name.clone());

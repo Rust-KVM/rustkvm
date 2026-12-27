@@ -1,16 +1,9 @@
 use anyhow::Result;
-use salvo::http::header::{CACHE_CONTROL, HeaderValue};
+use salvo::http::header::HeaderValue;
 use salvo::prelude::*;
-use salvo::serve_static::{StaticDir, static_embed};
 
 use super::{auth, device, pprof, storage, webrtc_handlers};
-use crate::assets::ClientAssets;
 use crate::middleware::{auth_middleware, developer_auth_middleware, public_middleware};
-
-const CACHE_IMMUTABLE_MAX_AGE: u32 = 365 * 24 * 60 * 60;
-const CACHE_SHORT_MAX_AGE: u32 = 5 * 60;
-const CACHABLE_EXTENSIONS: &[&str] =
-    &[".jpg", ".jpeg", ".png", ".svg", ".gif", ".webp", ".ico", ".woff2"];
 
 pub(super) async fn init_public_routes() -> Result<Router> {
     let router = Router::new()
@@ -66,61 +59,6 @@ pub(super) async fn init_developer_routes() -> Result<Router> {
                 .get(pprof::handle_pprof_threadcreate),
         );
     Ok(router)
-}
-
-pub(super) async fn init_static_routes() -> Result<Router> {
-    // gzip only: `Compression::new()` also enables zstd, which salvo 0.93 links
-    // through a zstd crate with open advisories (see deny.toml).
-    let compression = Compression::new().disable_all().enable_gzip(CompressionLevel::Fastest);
-
-    let router = if let Some(serve_dir) = option_env!("RUSTKVM_SERVE_DIR") {
-        Router::new()
-            .push(
-                Router::with_path("/static/{*path}")
-                    .hoop(compression.clone())
-                    .hoop(static_cache_control_hoop)
-                    .get(StaticDir::new(serve_dir)),
-            )
-            .push(
-                Router::with_path("{*path}")
-                    .hoop(compression)
-                    .get(StaticDir::new(serve_dir).defaults("index.html")),
-            )
-    } else {
-        Router::new()
-            .push(
-                Router::with_path("/static/{*path}")
-                    .hoop(compression.clone())
-                    .hoop(static_cache_control_hoop)
-                    .get(static_embed::<ClientAssets>()),
-            )
-            .push(
-                Router::with_path("{*path}")
-                    .hoop(compression)
-                    // Only "/" maps to the app; the frontend has no client-side
-                    // routes, so unknown paths (and /favicon.ico) get a 404
-                    // rather than index.html served as every file.
-                    .get(static_embed::<ClientAssets>().defaults("index.html")),
-            )
-    };
-    Ok(router)
-}
-
-#[handler]
-async fn static_cache_control_hoop(req: &mut Request, res: &mut Response) {
-    let path = req.uri().path();
-    let value: Option<HeaderValue> = if path.starts_with("/static/assets/immutable/") {
-        HeaderValue::from_str(&format!("public, max-age={CACHE_IMMUTABLE_MAX_AGE}, immutable")).ok()
-    } else if path.starts_with("/static/")
-        && CACHABLE_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
-    {
-        HeaderValue::from_str(&format!("public, max-age={CACHE_SHORT_MAX_AGE}")).ok()
-    } else {
-        None
-    };
-    if let Some(v) = value {
-        res.headers_mut().insert(CACHE_CONTROL, v);
-    }
 }
 
 #[handler]

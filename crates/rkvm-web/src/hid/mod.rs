@@ -3,17 +3,15 @@ mod keymap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use js_sys::{ArrayBuffer, Uint8Array};
 use rkvm_proto::hidrpc::{
-    Message, new_handshake_message, new_keyboard_report_message, new_mouse_report_message,
+    new_handshake_message, new_keyboard_report_message, new_mouse_report_message,
     new_pointer_report_message,
 };
 use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{
-    EventTarget, HtmlVideoElement, KeyboardEvent, MessageEvent, MouseEvent, RtcDataChannelType,
-    WheelEvent,
+    EventTarget, HtmlVideoElement, KeyboardEvent, MouseEvent, RtcDataChannelType, WheelEvent,
 };
 
 use crate::net::peer::Peer;
@@ -36,16 +34,6 @@ struct KbState {
 pub fn init_channels(peer: &Peer) {
     peer.hidrpc.set_binary_type(RtcDataChannelType::Arraybuffer);
     let _ = peer.hidrpc.send_with_u8_array(&new_handshake_message().marshal());
-    let on_msg = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
-        if let Ok(buf) = ev.data().dyn_into::<ArrayBuffer>() {
-            let bytes = Uint8Array::new(&buf).to_vec();
-            if let Ok(msg) = Message::unmarshal(&bytes) {
-                tracing::debug!("hidrpc inbound: {:?}", msg.r#type);
-            }
-        }
-    });
-    peer.hidrpc.set_onmessage(Some(on_msg.as_ref().unchecked_ref()));
-    on_msg.forget();
 }
 
 /// Attaches keyboard and mouse listeners. Call once per page; see [`Session`].

@@ -73,7 +73,7 @@ jobs:
       run:
         working-directory: crates/rkvm-web
     env:
-      RUSTFLAGS: -D warnings
+      RUSTFLAGS: -D warnings --cfg erase_components
     steps:
       - uses: actions/checkout@v7
       - name: Install stable toolchain

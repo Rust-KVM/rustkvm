@@ -101,7 +101,8 @@ lib.rs                   # module roots (see below)
 │   ├── events.rs        # broadcast events: usbState, keyboardLedState, failsafeMode, willReboot, networkState (videoInputState comes from video.rs)
 │   └── types.rs
 ├── web/                 # Salvo router (split by concern)
-│   ├── routes.rs        # protected / public / developer / static
+│   ├── routes.rs        # protected / public / developer
+│   ├── static_files.rs  # embedded web UI: gzip, Cache-Control (hashed names immutable, index.html revalidated)
 │   ├── auth.rs          # login (rate-limited), logout, mode switch
 │   ├── ratelimit.rs     # login exponential backoff
 │   ├── device.rs        # device endpoints (robots.txt, info, cloud state, JPEG screenshot, `POST /device/rpc` JSON-RPC over HTTP, `GET /device/health`)
@@ -214,7 +215,7 @@ lib.rs                   # re-exports hidrpc + jsonrpc
 ### `crates/rkvm-web/src/` (frontend, workspace-excluded)
 
 ```
-main.rs                  # WASM entry: panic hook + tracing-wasm + mount Leptos App
+main.rs                  # WASM entry: panic hook + mount Leptos App
 ├── app.rs               # root component: connection state, handlers, page content inside the shell
 ├── shell/               # Claude Desktop frame: sidebar.rs (52px rail / 256px overlay), titlebar.rs
 ├── ui/                  # design-system components: icon.rs, button.rs (Button, IconButton), field.rs (Field, Callout)
@@ -238,6 +239,8 @@ The SPA is the in-tree **`crates/rkvm-web`** crate (Leptos 0.8, CSR / `wasm32-un
 
 Build with Trunk; output lands in `crates/rkvm-web/dist/` (git-ignored) and is embedded into the device binary by `app/src/assets.rs` (`#[folder = "../crates/rkvm-web/dist"]`).
 
+`crates/rkvm-web/.cargo/config.toml` sets `--cfg erase_components`, which makes the release WASM 16% smaller. A `RUSTFLAGS` variable replaces that setting, so anything that sets one (such as `web.yml`) repeats the flag.
+
 ```bash
 cd crates/rkvm-web
 trunk build --release        # → crates/rkvm-web/dist/  (then rebuild the app to embed)
@@ -245,7 +248,7 @@ trunk serve                  # local dev server on :9000 (Trunk.toml)
 ```
 
 ### Backend ⇄ frontend contract
-- **HTTP REST** — Salvo router (`web/routes.rs`: protected/public/developer/static)
+- **HTTP REST** — Salvo router (`web/routes.rs`: protected/public/developer; `web/static_files.rs`: the web UI)
 - **WebSocket signaling** — `/webrtc/signaling/client`: `offer` / `answer` / `new-ice-candidate`; device candidates are pushed as they are gathered. `POST /webrtc/session` is the non-trickle variant (answer waits for ICE gathering)
 - **WebRTC** — video streaming (zero-copy `Bytes`) + JSON-RPC + binary HID-RPC over data channels
 - **JSON-RPC 2.0** — 120+ method registrations in `api/registry_builder.rs`
