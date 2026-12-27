@@ -273,6 +273,8 @@ Rules:
 - One primary button per card. Secondary next to it, ghost elsewhere.
 - Icon-only buttons always carry a translated `label`.
 - Disabled is 50% opacity and no hover, never hidden.
+- A link that leaves the device (`.link` in Settings) uses `--border-info`, stays
+  underlined, and opens in a new tab with `rel="noopener noreferrer"`.
 
 ## Copy
 

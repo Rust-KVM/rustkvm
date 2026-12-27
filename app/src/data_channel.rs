@@ -21,33 +21,6 @@ pub async fn handle_rpc_message(msg: DataChannelMessage, session: &Session) {
     processor.handle_message(msg, session).await;
 }
 
-pub async fn handle_serial_channel(channel: Arc<RTCDataChannel>) {
-    let label = channel.label().to_string();
-    info!("Serial data channel '{}' established", label);
-
-    channel.on_message(Box::new(move |msg: DataChannelMessage| {
-        Box::pin(async move {
-            handle_serial_message(msg).await;
-        })
-    }));
-
-    channel.on_open(Box::new(move || {
-        Box::pin(async move {
-            info!("Serial channel opened");
-        })
-    }));
-
-    channel.on_close(Box::new(move || {
-        Box::pin(async move {
-            info!("Serial channel closed");
-        })
-    }));
-}
-
-async fn handle_serial_message(msg: DataChannelMessage) {
-    debug!("Received serial data: {} bytes", msg.data.len());
-}
-
 const CDC_ACM_DEVICE_PATH: &str = "/dev/ttyGS0";
 
 pub async fn handle_cdcacm_channel(channel: Arc<RTCDataChannel>) {
@@ -220,10 +193,6 @@ pub async fn route_data_channel(channel: Arc<RTCDataChannel>, session: &Session)
         "terminal" => {
             info!("Setting up terminal data channel");
             crate::terminal::attach(&channel);
-        }
-        "serial" => {
-            info!("Setting up serial data channel");
-            handle_serial_channel(channel).await;
         }
         "cdcacm" => {
             info!("Setting up CDC-ACM data channel");

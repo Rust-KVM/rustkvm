@@ -110,6 +110,7 @@
 .settings input[type=file] { font-size: var(--text-xs); }
 .settings .field { display: block; margin: var(--space-3) 0 0; }
 .settings .field > span { display: block; font-size: var(--text-xs); color: var(--text-secondary); font-weight: 500; }
+.settings .link { color: var(--border-info); font-size: var(--text-sm); line-height: var(--lh-sm); text-underline-offset: 2px; }
 .settings .hint { color: var(--text-tertiary); font-size: var(--text-xs); line-height: var(--lh-xs); margin: 2px 0 6px; }
 .settings .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px var(--space-4); margin: 0 0 var(--space-2);
   font-size: var(--text-xs); }

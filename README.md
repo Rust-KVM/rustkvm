@@ -52,8 +52,10 @@ are both Rust and share one protocol crate.
   reachable over WebRTC, plain HTTP, MQTT, or the Model Context Protocol.
 
 > [!NOTE]
-> RustKVM is under active development (workspace version `0.1.0`). There is no tagged
-> release yet; build from source as described below.
+> RustKVM is under active development (workspace version `0.1.0`). The
+> [v0.1.0 developer preview](https://github.com/Rust-KVM/rustkvm/releases/tag/v0.1.0) has
+> ready-made images for the NanoPC-T6; see [Supported boards](#supported-boards) before
+> flashing anything else.
 
 ## Features
 
@@ -82,10 +84,10 @@ are both Rust and share one protocol crate.
 - **ATX power control** (power / reset buttons, power and HDD LED state) through GPIO.
 - **DC power extension** with on / off and restore-on-boot policy.
 - **Wake-on-LAN** with a saved device list.
-- **Serial console** and a **web terminal** on the device.
+- A **web terminal** on the device.
 
 ### Automation and integration
-- **JSON-RPC 2.0 API** with 130+ methods, the same set the web UI uses.
+- **JSON-RPC 2.0 API** with 120+ methods, the same set the web UI uses.
 - **MCP server** at `POST /mcp`: screenshots, typing, key combos, mouse, power and a
   generic `rpc_call` tool, so Claude and other MCP clients can drive the target machine.
 - **API tokens** (`Authorization: Bearer rkvm_…`), stored only as SHA-256 hashes.
@@ -143,7 +145,7 @@ flowchart LR
     subgraph Device["RK3588 running rustkvm_app"]
         CAP["HDMI-RX capture<br/>/dev/video0"] --> MPP["GStreamer + MPP<br/>H.264 / H.265"]
         MPP --> RTC["WebRTC<br/>video, audio, data channels"]
-        RTC --> RPC["JSON-RPC registry<br/>130+ methods"]
+        RTC --> RPC["JSON-RPC registry<br/>120+ methods"]
         RTC --> HID["HID-RPC"]
         HID --> GADGET["USB gadget<br/>HID + mass storage"]
         RPC --> GPIO["ATX / DC power<br/>GPIO, sysfs"]
@@ -193,13 +195,26 @@ rustkvm/
 | Power control | Optional ATX and DC extension boards wired to GPIO |
 | OS | Buildroot-based Linux image for RK3588 (see [Building from source](#building-from-source)) |
 
+## Supported boards
+
+| Board | Status |
+| --- | --- |
+| FriendlyElec **NanoPC-T6** | Verified: the release image is built for it, and it is what we develop and test on |
+| Orange Pi 5 Plus | Not working: a user reported that the release image does not boot ([#97](https://github.com/Rust-KVM/rustkvm/issues/97)). It likely needs its own bootloader and device tree |
+| Other RK3588 boards with HDMI-IN | Untested, help wanted |
+
+The application itself is not tied to one board. It needs a kernel with the Rockchip
+HDMI-RX driver (`/dev/video0`) and `CONFIG_USB_CONFIGFS_F_HID` (`/dev/hidg*`), plus
+Rockchip MPP; stock vendor images often lack the first two. Tried another board? Open an
+issue with the board name, kernel version and what worked, even if nothing did.
+
 ## How it compares
 
 RustKVM sits next to two well-known open-source IP-KVMs and borrows ideas from both.
 
 | | **RustKVM** | [JetKVM](https://github.com/jetkvm/kvm) | [PiKVM](https://github.com/pikvm/pikvm) |
 | --- | --- | --- | --- |
-| Hardware | Any RK3588 board with HDMI-RX | JetKVM device | Raspberry Pi + capture board |
+| Hardware | RK3588 boards with HDMI-IN ([verified: NanoPC-T6](#supported-boards)) | JetKVM device | Raspberry Pi + capture board |
 | Device software | Rust | Go | Python |
 | Web UI | Rust / WebAssembly (Leptos) | React | JavaScript |
 | License | GPL-2.0-only | GPL-2.0 | GPL-3.0 |
@@ -365,7 +380,7 @@ Every endpoint below except the public ones requires a session cookie or an
 | Interface | Endpoint | Purpose |
 | --- | --- | --- |
 | Web UI | `GET /` | Single-page app (embedded) |
-| JSON-RPC over HTTP | `POST /device/rpc` | Call any of the 130+ RPC methods |
+| JSON-RPC over HTTP | `POST /device/rpc` | Call any of the 120+ RPC methods |
 | MCP | `POST /mcp` | Model Context Protocol (Streamable HTTP, JSON responses) |
 | WebRTC | `GET /webrtc/signaling/client` (WebSocket), `POST /webrtc/session` | Video, audio, and the `rpc` / `hidrpc` data channels |
 | Screenshot | `GET /device/screenshot` | Current screen as JPEG |

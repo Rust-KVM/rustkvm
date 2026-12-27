@@ -34,7 +34,8 @@ RustKVM 把一块 RK3588 开发板变成 **IP-KVM**：将它的 HDMI 输入和 U
 - **自动化与 AI 智能体开发者**：所有设备操作都是 JSON-RPC 方法，可经 WebRTC、HTTP、MQTT 或 MCP 调用
 
 > [!NOTE]
-> RustKVM 处于活跃开发阶段（工作区版本 `0.1.0`），尚无正式发布版本，请按下文从源码构建。
+> RustKVM 处于活跃开发阶段（工作区版本 `0.1.0`），[v0.1.0 开发者预览版](https://github.com/Rust-KVM/rustkvm/releases/tag/v0.1.0)
+> 提供 NanoPC-T6 的现成镜像；刷其他板子前请先看[支持的板子](#支持的板子)。
 
 ## 功能
 
@@ -45,8 +46,8 @@ RustKVM 把一块 RK3588 开发板变成 **IP-KVM**：将它的 HDMI 输入和 U
 - **键盘布局**（英 / 美、德、法、西、意、日）、锁定键指示灯、Ctrl+Alt+Del、文本输入、键盘宏、鼠标防休眠
 - **虚拟介质**：将 ISO / 磁盘镜像以 USB 光驱或磁盘挂载，来源可以是设备存储、HTTP URL、浏览器上传或内置 [netboot.xyz](https://netboot.xyz)
 - **电源控制**：ATX 开机 / 复位键与电源 / 硬盘灯状态（GPIO），DC 电源扩展及来电恢复策略，网络唤醒（WoL）
-- **串口控制台与 Web 终端**、EDID 设置、屏幕截图（JPEG）、OCR 识别屏幕文字
-- **JSON-RPC 2.0**：130+ 个方法，与 Web UI 使用同一套
+- **Web 终端**、EDID 设置、屏幕截图（JPEG）、OCR 识别屏幕文字
+- **JSON-RPC 2.0**：120+ 个方法，与 Web UI 使用同一套
 - **MCP 服务**（`POST /mcp`）：截图、打字、组合键、鼠标、电源与通用 `rpc_call`，Claude 等 MCP 客户端可直接驱动目标机
 - **API Token**（`Authorization: Bearer rkvm_…`，仅存 SHA-256 哈希）
 - **MQTT + Home Assistant 自动发现**、**Prometheus 指标**（`/metrics`）、健康检查（`/device/health`）、OpenAPI（`/scalar-ui`）
@@ -62,11 +63,23 @@ RustKVM 把一块 RK3588 开发板变成 **IP-KVM**：将它的 HDMI 输入和 U
 | **工具栏** | 绝对 / 相对鼠标、画质、设备音频、Ctrl+Alt+Del、OCR 复制屏幕文字、专注模式、全屏、Caps / Num / Scroll Lock 指示灯 |
 | **设置** | 可搜索的分页：通用（外观、语言）、视频（EDID）、键盘与鼠标（布局、USB 设备、键盘宏、防休眠）、虚拟媒体、网络（IP、网络唤醒、MQTT、云服务、Tailscale 状态）、访问与安全（密码、SSH、HTTPS 证书）、硬件（ATX / DC 电源、扩展）、系统（重启、固件更新、日志级别、开发者、关于、恢复出厂） |
 
+## 支持的板子
+
+| 板子 | 状态 |
+| --- | --- |
+| FriendlyElec **NanoPC-T6** | 已验证：发布镜像就是为它构建的，日常开发和测试都用它 |
+| Orange Pi 5 Plus | 不可用：有用户反馈发布镜像无法启动（[#97](https://github.com/Rust-KVM/rustkvm/issues/97)），很可能需要单独的引导程序和设备树 |
+| 其他带 HDMI-IN 的 RK3588 板子 | 未测试，欢迎帮忙验证 |
+
+程序本身不绑定某一块板子。它需要内核带有 Rockchip HDMI-RX 驱动（`/dev/video0`）和
+`CONFIG_USB_CONFIGFS_F_HID`（`/dev/hidg*`），以及 Rockchip MPP；厂商自带的系统常常缺前两项。
+试过别的板子？请开一个 issue，写明板子名称、内核版本和哪些能用，全都不能用也有参考价值。
+
 ## 与同类项目对比
 
 | | **RustKVM** | [JetKVM](https://github.com/jetkvm/kvm) | [PiKVM](https://github.com/pikvm/pikvm) |
 | --- | --- | --- | --- |
-| 硬件 | 任意带 HDMI-RX 的 RK3588 板卡 | JetKVM 设备 | 树莓派 + 采集卡 |
+| 硬件 | 带 HDMI-IN 的 RK3588 板子（[已验证 NanoPC-T6](#支持的板子)） | JetKVM 设备 | 树莓派 + 采集卡 |
 | 设备端语言 | Rust | Go | Python |
 | Web 界面 | Rust / WebAssembly（Leptos） | React | JavaScript |
 | 许可证 | GPL-2.0-only | GPL-2.0 | GPL-3.0 |

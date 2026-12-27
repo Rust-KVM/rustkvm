@@ -32,9 +32,6 @@ pub fn create_default_registry() -> RpcRegistry {
     });
     registry.register_typed("reboot", system::reboot);
 
-    registry.register_typed("setSerialSettings", system::set_serial_settings);
-    registry.register_no_params("getSerialSettings", system::get_serial_settings);
-
     registry.register_no_params("getStreamQualityFactor", media::get_stream_quality_factor);
     registry.register_typed("setStreamQualityFactor", media::set_stream_quality_factor);
     registry.register_async("getAutoUpdateState", |_params| {
@@ -572,24 +569,6 @@ pub fn create_default_registry() -> RpcRegistry {
             let p: system::SetMqttSettingsParams = serde_json::from_value(raw)?;
             system::test_mqtt_connection(p).await
         })
-    });
-
-    registry.register_typed("sendCustomCommand", system::send_custom_command);
-    registry.register_async("getSerialCommandHistory", |_params| {
-        Box::pin(async move {
-            let v = system::get_serial_command_history().await?;
-            Ok(serde_json::to_value(v)?)
-        })
-    });
-    registry.register_async("setSerialCommandHistory", |params| {
-        Box::pin(async move {
-            let p: system::CommandHistoryParams =
-                serde_json::from_value(params.ok_or(anyhow!("Missing required parameters"))?)?;
-            system::set_serial_command_history(p).await
-        })
-    });
-    registry.register_async("deleteSerialCommandHistory", |_params| {
-        Box::pin(async move { system::delete_serial_command_history().await })
     });
 
     registry.register_async("executeKeyboardMacro", |params| {

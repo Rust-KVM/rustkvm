@@ -8,8 +8,15 @@ are `vX.Y.Z` and must match the workspace version in `Cargo.toml`.
 
 ## [Unreleased]
 
-No version has been tagged yet. Everything below is on the `dev` branch and will form
-the first release, `0.1.0`.
+### Removed
+
+- Placeholders that accepted calls but did nothing: the serial console RPCs and `serial`
+  data channel, the `/developer/pprof` routes, and the update check, automatic update and
+  pre-release switches in Settings. Settings now links to the releases page instead.
+
+## [0.1.0] - 2026-10-24
+
+Developer preview (prerelease).
 
 ### Added
 
@@ -46,7 +53,8 @@ the first release, `0.1.0`.
 
 - Cross-compilation helper scripts and bundled C sources; EDID ioctls are pure Rust.
 
-[Unreleased]: https://github.com/Rust-KVM/rustkvm/commits/dev
+[Unreleased]: https://github.com/Rust-KVM/rustkvm/compare/v0.1.0...dev
+[0.1.0]: https://github.com/Rust-KVM/rustkvm/releases/tag/v0.1.0
 [#20]: https://github.com/Rust-KVM/rustkvm/pull/20
 [#21]: https://github.com/Rust-KVM/rustkvm/pull/21
 [#22]: https://github.com/Rust-KVM/rustkvm/pull/22
