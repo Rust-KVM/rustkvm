@@ -110,7 +110,7 @@ fn do_jiggle() {
         }
     };
 
-    if let Err(e) = hid.rel_mouse_report(dx, dy, 0) {
+    if let Err(e) = hid.jiggle(dx, dy) {
         warn!(error = %e, "Failed to jiggle mouse");
     } else {
         debug!(dx, dy, "Mouse jiggled");

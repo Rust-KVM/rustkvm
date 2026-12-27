@@ -9,4 +9,5 @@ pub use codec::{
 };
 pub use dispatcher::{
     cancel_running_macro, clear_reliable_channel, dispatch, install_reliable_channel, play_macro,
+    release_held_input,
 };

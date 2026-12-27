@@ -18,13 +18,15 @@ pub struct UsbDevicesResponse {
     pub mass_storage: bool,
 }
 
+/// The functions the gadget is created with.
+pub fn usb_devices() -> UsbDevicesResponse {
+    let usb_mod::DeviceConfig { absolute_mouse, relative_mouse, keyboard, mass_storage } =
+        usb_mod::DeviceConfig::default();
+    UsbDevicesResponse { absolute_mouse, relative_mouse, keyboard, mass_storage }
+}
+
 pub fn get_usb_devices() -> Result<UsbDevicesResponse> {
-    Ok(UsbDevicesResponse {
-        absolute_mouse: true,
-        relative_mouse: false,
-        keyboard: true,
-        mass_storage: true,
-    })
+    Ok(usb_devices())
 }
 
 #[derive(Deserialize)]

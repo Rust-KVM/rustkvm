@@ -3,12 +3,12 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use tracing::{info, trace, warn};
 
 pub const KEYBOARD_LED_MASK_NUM_LOCK: u8 = 1 << 0;
@@ -73,12 +73,10 @@ fn apply_keypress(state: &mut KeysDownState, key: u8, press: bool) {
             }
             buf[buf.len() - 1] = 0;
         }
-        Some(_) => {}
-        None => {
-            if press {
-                buf.fill(0x01);
-            }
-        }
+        // A seventh key has no slot. Marking the buffer with ErrorRollOver would
+        // lose track of the six keys that are held, so their releases could never
+        // clear it again.
+        Some(_) | None => {}
     }
 }
 
@@ -94,7 +92,7 @@ fn parse_keyboard_state(byte: u8) -> KeyboardState {
 
 type KeyboardStateCallback = dyn Fn(KeyboardState) + Send + Sync + 'static;
 
-/// Depth of the report queue feeding the writer thread. Sized to absorb a
+/// Depth of the report queue feeding a writer thread. Sized to absorb a
 /// burst of pointer events while the interrupt endpoint drains (~8ms/report
 /// worst case) without replaying seconds of stale input after a host stall.
 const HID_WRITE_QUEUE_DEPTH: usize = 64;
@@ -103,6 +101,11 @@ const HID_WRITE_QUEUE_DEPTH: usize = 64;
 /// until the host polls the interrupt endpoint, which never happens while the
 /// host is suspended — without this bound a single report can hang forever.
 const HID_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// How long a queue stays quiet after a lost report before its writer sends the
+/// held state again. Shorter than the host's key repeat delay, so a lost release
+/// does not turn into repeated characters.
+const HID_RESYNC_INTERVAL: Duration = Duration::from_millis(200);
 
 const HID_WARN_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -113,79 +116,276 @@ const READER_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long `resume_io` waits for the keyboard node to reappear after a bind.
 const HIDG_NODE_WAIT: Duration = Duration::from_secs(5);
 
-const HID_DEV_KEYBOARD: usize = 0;
-const HID_DEV_ABS_MOUSE: usize = 1;
-const HID_DEV_REL_MOUSE: usize = 2;
+const ABS_POSITION_MAX: i32 = 0x7FFF;
+const ABS_POSITION_CENTER: i32 = ABS_POSITION_MAX / 2;
 
-enum HidWriteCmd {
-    Keyboard([u8; 8]),
-    AbsMouse([u8; 6]),
-    AbsWheel([u8; 2]),
-    RelMouse([u8; 4]),
-    /// Close every gadget fd, then acknowledge.
-    CloseFiles(mpsc::SyncSender<()>),
+const REPORT_ID_ABS_POINTER: u8 = 1;
+const REPORT_ID_ABS_WHEEL: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Report {
+    bytes: [u8; 8],
+    len: usize,
 }
 
-impl HidWriteCmd {
-    fn device_and_payload(&self) -> Option<(usize, &[u8])> {
-        match self {
-            Self::Keyboard(b) => Some((HID_DEV_KEYBOARD, b.as_slice())),
-            Self::AbsMouse(b) => Some((HID_DEV_ABS_MOUSE, b.as_slice())),
-            Self::AbsWheel(b) => Some((HID_DEV_ABS_MOUSE, b.as_slice())),
-            Self::RelMouse(b) => Some((HID_DEV_REL_MOUSE, b.as_slice())),
-            Self::CloseFiles(_) => None,
+impl Report {
+    fn new<const N: usize>(payload: [u8; N]) -> Self {
+        const { assert!(N <= 8) };
+        let mut bytes = [0u8; 8];
+        bytes[..N].copy_from_slice(&payload);
+        Self { bytes, len: N }
+    }
+
+    fn keyboard(state: KeysDownState) -> Self {
+        let [a, b, c, d, e, f] = state.keys;
+        Self::new([state.modifier, 0, a, b, c, d, e, f])
+    }
+
+    fn keys_down(&self) -> KeysDownState {
+        let [modifier, _, keys @ ..] = self.bytes;
+        KeysDownState { modifier, keys }
+    }
+
+    fn abs_pointer(x: i32, y: i32, buttons: u8) -> Self {
+        let [xl, xh] = (x.clamp(0, ABS_POSITION_MAX) as u16).to_le_bytes();
+        let [yl, yh] = (y.clamp(0, ABS_POSITION_MAX) as u16).to_le_bytes();
+        Self::new([REPORT_ID_ABS_POINTER, buttons, xl, xh, yl, yh])
+    }
+
+    fn rel_pointer(dx: i8, dy: i8, buttons: u8) -> Self {
+        Self::new([buttons, dx as u8, dy as u8, 0])
+    }
+
+    fn payload(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+enum HidWriteCmd {
+    Report(Report),
+    /// Close the gadget fd and drop reports until `Resume`, then acknowledge.
+    Suspend(mpsc::SyncSender<()>),
+    Resume,
+}
+
+/// State shared by a [`ReportQueue`] and its writer thread.
+struct HeldState {
+    /// The report that puts the host into the state held right now (keys and
+    /// buttons down, last absolute position) without any relative motion.
+    report: Mutex<Report>,
+    /// Set when a report was lost: the host may still see a key or button that
+    /// was released since. The writer then sends `report` until it gets through.
+    out_of_sync: AtomicBool,
+    dropped: AtomicU64,
+}
+
+impl HeldState {
+    fn report_lost(&self, count: u64) {
+        self.dropped.fetch_add(count, Ordering::AcqRel);
+        self.out_of_sync.store(true, Ordering::Release);
+    }
+}
+
+/// Sending side of one /dev/hidgN. Every function has its own queue and writer
+/// thread: hosts poll each interrupt endpoint independently, and one that ignores
+/// the mice (BIOS, boot loader, text console) must not stall or drop keystrokes.
+struct ReportQueue {
+    path: String,
+    /// The given held state with every key or button up.
+    released: fn(Report) -> Report,
+    held: Arc<HeldState>,
+    tx: mpsc::SyncSender<HidWriteCmd>,
+    last_full_warn: Mutex<Option<Instant>>,
+}
+
+impl ReportQueue {
+    fn spawn(
+        thread_name: &str,
+        path: String,
+        initial: Report,
+        released: fn(Report) -> Report,
+    ) -> anyhow::Result<Self> {
+        let held = Arc::new(HeldState {
+            report: Mutex::new(initial),
+            out_of_sync: AtomicBool::new(false),
+            dropped: AtomicU64::new(0),
+        });
+        let (tx, rx) = mpsc::sync_channel(HID_WRITE_QUEUE_DEPTH);
+        let writer = HidWriter {
+            path: path.clone(),
+            file: None,
+            suspended: false,
+            held: Arc::clone(&held),
+            last_warn: None,
+            suppressed: 0,
+        };
+        std::thread::Builder::new()
+            .name(thread_name.to_string())
+            .spawn(move || writer.run(rx))
+            .map_err(|e| anyhow::anyhow!("cannot start the {thread_name} thread: {e}"))?;
+        Ok(Self { path, released, held, tx, last_full_warn: Mutex::new(None) })
+    }
+
+    /// Queues the report `change` returns after it updated the held state.
+    fn send(&self, change: impl FnOnce(&mut Report) -> Report) -> anyhow::Result<()> {
+        let mut held = self.held.report.lock();
+        let report = change(&mut held);
+        self.enqueue(&held, report)
+    }
+
+    /// Lets go of every held key or button; does nothing when none is held.
+    fn release(&self) -> anyhow::Result<()> {
+        let mut held = self.held.report.lock();
+        let released = (self.released)(*held);
+        if released == *held {
+            return Ok(());
         }
+        *held = released;
+        self.enqueue(&held, released)
+    }
+
+    /// Takes the held-state guard so that the queue always ends in the held state.
+    fn enqueue(&self, _held: &MutexGuard<'_, Report>, report: Report) -> anyhow::Result<()> {
+        let cmd = match self.tx.try_send(HidWriteCmd::Report(report)) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::TrySendError::Full(cmd)) => cmd,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                anyhow::bail!("HID writer thread for {} terminated", self.path)
+            }
+        };
+        // Tried again after setting the flag: if the queue is still full, the writer
+        // has more to take from it and sees the flag before it next goes idle.
+        self.held.out_of_sync.store(true, Ordering::Release);
+        if self.tx.try_send(cmd).is_err() {
+            self.held.report_lost(1);
+            let mut last = self.last_full_warn.lock();
+            if last.is_none_or(|t| t.elapsed() >= HID_WARN_INTERVAL) {
+                *last = Some(Instant::now());
+                warn!("HID write queue for {} full; dropping input (host stalled?)", self.path);
+            }
+        }
+        Ok(())
+    }
+
+    fn suspend(&self) -> Option<mpsc::Receiver<()>> {
+        // A new USB connection starts with nothing pressed.
+        let mut held = self.held.report.lock();
+        *held = (self.released)(*held);
+        drop(held);
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        self.tx.send(HidWriteCmd::Suspend(ack_tx)).ok().map(|()| ack_rx)
+    }
+
+    fn resume(&self) -> anyhow::Result<()> {
+        self.tx
+            .send(HidWriteCmd::Resume)
+            .map_err(|_| anyhow::anyhow!("HID writer thread for {} terminated", self.path))
     }
 }
 
 struct HidWriter {
-    paths: [String; 3],
-    files: [Option<std::fs::File>; 3],
+    path: String,
+    file: Option<std::fs::File>,
+    suspended: bool,
+    held: Arc<HeldState>,
     last_warn: Option<Instant>,
     suppressed: u64,
 }
 
 impl HidWriter {
     fn run(mut self, rx: mpsc::Receiver<HidWriteCmd>) {
-        while let Ok(cmd) = rx.recv() {
-            if let HidWriteCmd::CloseFiles(ack) = &cmd {
-                self.files = [None, None, None];
-                // The requester may have timed out waiting; nothing to do then.
-                let _ = ack.send(());
-                continue;
-            }
-            let Some((dev, payload)) = cmd.device_and_payload() else {
-                continue;
-            };
-            if let Err(e) = self.write_report(dev, payload) {
-                self.files[dev] = None;
-                let mut dropped = 0usize;
-                while rx.try_recv().is_ok() {
-                    dropped += 1;
+        let mut next = None;
+        loop {
+            let cmd = match next.take() {
+                Some(cmd) => cmd,
+                None if !self.suspended && self.held.out_of_sync.load(Ordering::Acquire) => {
+                    match rx.recv_timeout(HID_RESYNC_INTERVAL) {
+                        Ok(cmd) => cmd,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            self.resync();
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
-                self.warn_rate_limited(dev, &e, dropped);
+                None => match rx.recv() {
+                    Ok(cmd) => cmd,
+                    Err(mpsc::RecvError) => break,
+                },
+            };
+            match cmd {
+                HidWriteCmd::Report(_) if self.suspended => self.held.report_lost(1),
+                HidWriteCmd::Report(report) => {
+                    if let Err(e) = self.write_report(&report) {
+                        next = self.drop_queued(&rx, &e);
+                    }
+                }
+                HidWriteCmd::Suspend(ack) => {
+                    self.suspended = true;
+                    self.file = None;
+                    self.held.out_of_sync.store(false, Ordering::Release);
+                    // The requester may have timed out waiting; nothing to do then.
+                    let _ = ack.send(());
+                }
+                HidWriteCmd::Resume => self.suspended = false,
             }
         }
-        trace!("hid writer thread exiting");
+        trace!("hid writer thread for {} exiting", self.path);
     }
 
-    fn write_report(&mut self, dev: usize, payload: &[u8]) -> anyhow::Result<()> {
-        let file = match &mut self.files[dev] {
+    /// Drops the reports queued behind a failed one: replaying them once the host
+    /// is back would type stale input. Returns a queued suspend or resume request,
+    /// which must never be dropped.
+    fn drop_queued(
+        &mut self,
+        rx: &mpsc::Receiver<HidWriteCmd>,
+        err: &anyhow::Error,
+    ) -> Option<HidWriteCmd> {
+        self.file = None;
+        let mut dropped = 1;
+        let mut control = None;
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                HidWriteCmd::Report(_) => dropped += 1,
+                cmd => {
+                    control = Some(cmd);
+                    break;
+                }
+            }
+        }
+        self.held.report_lost(dropped);
+        self.warn_rate_limited(err, dropped);
+        control
+    }
+
+    fn resync(&mut self) {
+        // Cleared first: a report lost while this one is written sets it again.
+        self.held.out_of_sync.store(false, Ordering::Release);
+        let report = *self.held.report.lock();
+        if let Err(e) = self.write_report(&report) {
+            trace!("HID state of {} not delivered yet: {e}", self.path);
+            self.file = None;
+            self.held.out_of_sync.store(true, Ordering::Release);
+        }
+    }
+
+    fn write_report(&mut self, report: &Report) -> anyhow::Result<()> {
+        let file = match &mut self.file {
             Some(file) => file,
             None => {
-                let path = &self.paths[dev];
-                if !Path::new(path).exists() {
-                    anyhow::bail!("HID path not found: {path}");
+                if !Path::new(&self.path).exists() {
+                    anyhow::bail!("HID path not found: {}", self.path);
                 }
                 let file = OpenOptions::new()
                     .read(true)
                     .write(true)
                     .custom_flags(libc::O_NONBLOCK)
-                    .open(path)?;
-                self.files[dev].insert(file)
+                    .open(&self.path)?;
+                self.file.insert(file)
             }
         };
 
+        let payload = report.payload();
         let deadline = Instant::now() + HID_WRITE_TIMEOUT;
         loop {
             match file.write(payload) {
@@ -203,12 +403,12 @@ impl HidWriter {
         }
     }
 
-    fn warn_rate_limited(&mut self, dev: usize, err: &anyhow::Error, dropped: usize) {
-        self.suppressed += 1 + dropped as u64;
+    fn warn_rate_limited(&mut self, err: &anyhow::Error, dropped: u64) {
+        self.suppressed += dropped;
         if self.last_warn.is_none_or(|t| t.elapsed() >= HID_WARN_INTERVAL) {
             warn!(
                 "HID write to {} failed ({err}); {} report(s) dropped since last warning",
-                self.paths[dev], self.suppressed
+                self.path, self.suppressed
             );
             self.last_warn = Some(Instant::now());
             self.suppressed = 0;
@@ -242,10 +442,9 @@ fn poll_fd(
 }
 
 pub struct Hid {
-    keyboard_path: String,
-
-    write_tx: mpsc::SyncSender<HidWriteCmd>,
-    last_full_warn: Mutex<Option<Instant>>,
+    keyboard: ReportQueue,
+    abs_mouse: ReportQueue,
+    rel_mouse: ReportQueue,
 
     /// Stop flag and thread of the keyboard LED reader, while it runs.
     keyboard_reader: Mutex<Option<(Arc<AtomicBool>, JoinHandle<()>)>>,
@@ -258,8 +457,6 @@ pub struct Hid {
     keyboard_state: Arc<RwLock<KeyboardState>>,
     on_keyboard_state_change: RwLock<Option<Arc<KeyboardStateCallback>>>,
 
-    keys_down: Mutex<KeysDownState>,
-
     last_user_input: Mutex<Instant>,
 }
 
@@ -269,52 +466,35 @@ impl Hid {
         abs_mouse_path: String,
         rel_mouse_path: String,
     ) -> anyhow::Result<Self> {
-        let (write_tx, write_rx) = mpsc::sync_channel(HID_WRITE_QUEUE_DEPTH);
-        let writer = HidWriter {
-            paths: [keyboard_path.clone(), abs_mouse_path, rel_mouse_path],
-            files: [None, None, None],
-            last_warn: None,
-            suppressed: 0,
-        };
-        std::thread::Builder::new()
-            .name("hid-writer".to_string())
-            .spawn(move || writer.run(write_rx))
-            .map_err(|e| anyhow::anyhow!("cannot start the hid-writer thread: {e}"))?;
-
         Ok(Self {
-            keyboard_path,
-            write_tx,
-            last_full_warn: Mutex::new(None),
+            keyboard: ReportQueue::spawn(
+                "hid-kbd-writer",
+                keyboard_path,
+                Report::keyboard(KeysDownState::default()),
+                |_| Report::keyboard(KeysDownState::default()),
+            )?,
+            abs_mouse: ReportQueue::spawn(
+                "hid-abs-writer",
+                abs_mouse_path,
+                Report::abs_pointer(ABS_POSITION_CENTER, ABS_POSITION_CENTER, 0),
+                |mut held| {
+                    held.bytes[1] = 0;
+                    held
+                },
+            )?,
+            rel_mouse: ReportQueue::spawn(
+                "hid-rel-writer",
+                rel_mouse_path,
+                Report::rel_pointer(0, 0, 0),
+                |_| Report::rel_pointer(0, 0, 0),
+            )?,
             keyboard_reader: Mutex::new(None),
             io_suspended: AtomicBool::new(false),
             io_transition: Mutex::new(()),
             keyboard_state: Arc::new(RwLock::new(KeyboardState::default())),
             on_keyboard_state_change: RwLock::new(None),
-            keys_down: Mutex::new(KeysDownState::default()),
             last_user_input: Mutex::new(Instant::now()),
         })
-    }
-
-    fn enqueue(&self, cmd: HidWriteCmd) -> anyhow::Result<()> {
-        self.reset_user_input_time();
-        if self.io_suspended.load(Ordering::Acquire) {
-            trace!("HID I/O suspended; dropping input report");
-            return Ok(());
-        }
-        match self.write_tx.try_send(cmd) {
-            Ok(()) => Ok(()),
-            Err(mpsc::TrySendError::Full(_)) => {
-                let mut last = self.last_full_warn.lock();
-                if last.is_none_or(|t| t.elapsed() >= HID_WARN_INTERVAL) {
-                    *last = Some(Instant::now());
-                    warn!("HID write queue full; dropping input report (host stalled?)");
-                }
-                Ok(())
-            }
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                anyhow::bail!("HID writer thread terminated")
-            }
-        }
     }
 
     pub fn set_on_keyboard_state_change<F>(&self, f: F)
@@ -330,8 +510,8 @@ impl Hid {
             return Ok(());
         }
 
-        if !Path::new(&self.keyboard_path).exists() {
-            anyhow::bail!("keyboard HID path not found: {}", self.keyboard_path);
+        if !Path::new(&self.keyboard.path).exists() {
+            anyhow::bail!("keyboard HID path not found: {}", self.keyboard.path);
         }
 
         // Non-blocking fd + poll with a timeout: the thread never sleeps inside
@@ -339,7 +519,7 @@ impl Hid {
         let mut file_for_read = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
-            .open(&self.keyboard_path)?;
+            .open(&self.keyboard.path)?;
         let on_change = self.on_keyboard_state_change.read().clone();
         let state_ref = Arc::clone(&self.keyboard_state);
         let stop = Arc::new(AtomicBool::new(false));
@@ -403,6 +583,10 @@ impl Hid {
         Ok(())
     }
 
+    fn queues(&self) -> [&ReportQueue; 3] {
+        [&self.keyboard, &self.abs_mouse, &self.rel_mouse]
+    }
+
     /// Stops the LED reader and closes every gadget fd, and drops input reports until
     /// `resume_io`. Must run before the UDC is unbound or rebound: the 6.1 f_hid
     /// re-initialises its wait queues on bind, and a task still waiting on the old
@@ -420,11 +604,12 @@ impl Hid {
                 warn!("keyboard reader thread panicked");
             }
         }
-        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if self.write_tx.send(HidWriteCmd::CloseFiles(ack_tx)).is_ok()
-            && ack_rx.recv_timeout(Duration::from_secs(10)).is_err()
-        {
-            warn!("HID writer did not close its files in time");
+        // The writers own the fds and the suspended state: a report queued by another
+        // thread right now can not reopen a file behind the close.
+        for ack in self.queues().map(ReportQueue::suspend).into_iter().flatten() {
+            if ack.recv_timeout(Duration::from_secs(10)).is_err() {
+                warn!("HID writer did not close its file in time");
+            }
         }
         info!("HID I/O suspended");
     }
@@ -433,12 +618,15 @@ impl Hid {
     /// Idempotent.
     pub fn resume_io(&self) -> anyhow::Result<()> {
         let _transition = self.io_transition.lock();
-        self.io_suspended.store(false, Ordering::Release);
         // After a UDC bind the /dev/hidgN nodes are recreated by mdev a moment later.
         let deadline = Instant::now() + HIDG_NODE_WAIT;
-        while !Path::new(&self.keyboard_path).exists() && Instant::now() < deadline {
+        while !Path::new(&self.keyboard.path).exists() && Instant::now() < deadline {
             std::thread::sleep(READER_POLL_INTERVAL);
         }
+        for queue in self.queues() {
+            queue.resume()?;
+        }
+        self.io_suspended.store(false, Ordering::Release);
         let was_running = self.keyboard_reader.lock().is_some();
         self.open_keyboard_hid_file()?;
         if !was_running {
@@ -447,61 +635,79 @@ impl Hid {
         Ok(())
     }
 
+    /// Whether input can reach a host: false while the USB link is down.
+    pub fn is_connected(&self) -> bool {
+        !self.io_suspended.load(Ordering::Acquire)
+    }
+
+    /// Keyboard reports lost since startup because the host did not take them.
+    pub fn dropped_keyboard_reports(&self) -> u64 {
+        self.keyboard.held.dropped.load(Ordering::Acquire)
+    }
+
     pub fn keyboard_report(&self, modifier: u8, keys: &[u8]) -> anyhow::Result<()> {
-        {
-            let mut state = self.keys_down.lock();
-            state.modifier = modifier;
-            state.keys.fill(0);
-            for (slot, k) in state.keys.iter_mut().zip(keys.iter().take(HID_KEY_BUFFER_SIZE)) {
-                *slot = *k;
-            }
+        let mut state = KeysDownState { modifier, ..Default::default() };
+        for (slot, k) in state.keys.iter_mut().zip(keys) {
+            *slot = *k;
         }
-        self.write_keyboard_report(modifier, keys)
+        self.reset_user_input_time();
+        self.keyboard.send(|held| {
+            *held = Report::keyboard(state);
+            *held
+        })
     }
 
     pub fn keypress_report(&self, key: u8, press: bool) -> anyhow::Result<()> {
-        let (modifier, keys) = {
-            let mut state = self.keys_down.lock();
+        self.reset_user_input_time();
+        self.keyboard.send(|held| {
+            let mut state = held.keys_down();
             apply_keypress(&mut state, key, press);
-            (state.modifier, state.keys)
-        };
-        self.write_keyboard_report(modifier, &keys)
+            *held = Report::keyboard(state);
+            *held
+        })
     }
 
     pub fn get_keys_down_state(&self) -> KeysDownState {
-        *self.keys_down.lock()
-    }
-
-    fn write_keyboard_report(&self, modifier: u8, keys: &[u8]) -> anyhow::Result<()> {
-        let mut report = [0u8; 8];
-        report[0] = modifier;
-        report[1] = 0;
-        for (i, k) in keys.iter().take(HID_KEY_BUFFER_SIZE).enumerate() {
-            report[2 + i] = *k;
-        }
-        self.enqueue(HidWriteCmd::Keyboard(report))
+        self.keyboard.held.report.lock().keys_down()
     }
 
     pub fn abs_mouse_report(&self, x: i32, y: i32, buttons: u8) -> anyhow::Result<()> {
-        let mut data = [0u8; 6];
-        data[0] = 1;
-        data[1] = buttons;
-        data[2] = (x as u16 & 0x00FF) as u8;
-        data[3] = ((x as u16 >> 8) & 0x00FF) as u8;
-        data[4] = (y as u16 & 0x00FF) as u8;
-        data[5] = ((y as u16 >> 8) & 0x00FF) as u8;
-        self.enqueue(HidWriteCmd::AbsMouse(data))
+        self.reset_user_input_time();
+        self.abs_mouse.send(|held| {
+            *held = Report::abs_pointer(x, y, buttons);
+            *held
+        })
     }
 
     pub fn abs_mouse_wheel_report(&self, wheel_y: i8) -> anyhow::Result<()> {
         if wheel_y == 0 {
             return Ok(());
         }
-        self.enqueue(HidWriteCmd::AbsWheel([2u8, wheel_y as u8]))
+        self.reset_user_input_time();
+        self.abs_mouse.send(|_| Report::new([REPORT_ID_ABS_WHEEL, wheel_y as u8]))
     }
 
     pub fn rel_mouse_report(&self, dx: i8, dy: i8, buttons: u8) -> anyhow::Result<()> {
-        self.enqueue(HidWriteCmd::RelMouse([buttons, dx as u8, dy as u8, 0u8]))
+        self.reset_user_input_time();
+        self.rel_mouse.send(|held| {
+            *held = Report::rel_pointer(0, 0, buttons);
+            Report::rel_pointer(dx, dy, buttons)
+        })
+    }
+
+    /// Moves the relative mouse without counting as user input and without
+    /// touching its buttons.
+    pub fn jiggle(&self, dx: i8, dy: i8) -> anyhow::Result<()> {
+        self.rel_mouse.send(|held| Report::rel_pointer(dx, dy, held.bytes[0]))
+    }
+
+    pub fn release_keys(&self) -> anyhow::Result<()> {
+        self.keyboard.release()
+    }
+
+    pub fn release_mouse_buttons(&self) -> anyhow::Result<()> {
+        self.abs_mouse.release()?;
+        self.rel_mouse.release()
     }
 
     pub fn get_last_user_input_time(&self) -> Instant {

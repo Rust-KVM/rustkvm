@@ -218,6 +218,9 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
         warn!("Failed to disarm watchdog (extra safety attempt): {}", e);
     }
 
+    // The gadget stays bound after the process exits, and with it a held key.
+    rustkvm::hidrpc::release_held_input();
+
     video::shutdown_video_pipeline().await;
 
     info!("Shutdown complete");
