@@ -167,9 +167,12 @@ impl RpcClient {
 
 fn parse_response(value: Value) -> Result<Value, RpcError> {
     if let Some(err) = value.get("error") {
+        // `message` is only the JSON-RPC class ("Internal error"); the device
+        // puts what went wrong in `data`.
+        let detail = err.get("data").or_else(|| err.get("message")).and_then(Value::as_str);
         return Err(RpcError {
             code: err.get("code").and_then(Value::as_i64).map(|c| c as i32),
-            message: err.get("message").and_then(Value::as_str).unwrap_or("RPC error").to_string(),
+            message: detail.unwrap_or("RPC error").to_string(),
         });
     }
     Ok(value.get("result").cloned().unwrap_or(Value::Null))

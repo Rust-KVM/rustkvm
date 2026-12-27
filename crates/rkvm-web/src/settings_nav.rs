@@ -47,7 +47,7 @@ const SECTIONS: &[(&str, Page, &str, &str)] = &[
     ("mqtt", Page::Network, "MQTT", "MQTT"),
     ("cloud", Page::Network, "云服务", "Cloud"),
     ("tailscale", Page::Network, "Tailscale", "Tailscale"),
-    ("password", Page::Security, "密码", "Password"),
+    ("password", Page::Security, "密码 / 退出登录", "Password / sign out"),
     ("ssh", Page::Security, "SSH 访问", "SSH access"),
     ("https", Page::Security, "HTTPS 证书", "HTTPS certificate"),
     ("power", Page::Hardware, "电源", "Power"),

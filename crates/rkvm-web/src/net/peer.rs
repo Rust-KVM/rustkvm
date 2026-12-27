@@ -255,6 +255,13 @@ pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
                 signaling_ws: raw_ws,
             });
         }
+        // Refused (signed out) or the device went away: waiting is pointless.
+        if raw_ws.ready_state() == web_sys::WebSocket::CLOSED {
+            pc.close();
+            out_tx.close_channel();
+            return Err(crate::i18n::tr("设备没有接受连接", "The device refused the connection")
+                .to_string());
+        }
         TimeoutFuture::new(100).await;
     }
     pc.close();

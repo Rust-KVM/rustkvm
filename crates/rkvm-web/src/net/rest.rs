@@ -1,4 +1,5 @@
 use gloo_net::http::Request;
+use rkvm_proto::auth::{PasswordProblem, password_problem};
 use serde_json::json;
 use web_sys::RequestCredentials;
 
@@ -52,6 +53,35 @@ pub async fn setup(mode: &str, password: Option<&str>) -> Result<(), String> {
     if resp.ok() { Ok(()) } else { Err(format!("setup HTTP {}", resp.status())) }
 }
 
+/// Why the device would refuse `password` as a new password.
+pub fn new_password_error(password: &str) -> Option<&'static str> {
+    password_problem(password).map(|problem| match problem {
+        PasswordProblem::TooShort => tr("密码至少要 8 个字符", "Use at least 8 characters"),
+        PasswordProblem::TooLong => {
+            tr("密码太长：最多 72 个字母或 24 个汉字", "Password too long: 72 characters at most")
+        }
+    })
+}
+
+fn too_many_attempts() -> String {
+    tr("尝试次数过多，请稍后再试", "Too many attempts, try again later").to_string()
+}
+
+/// Signs this browser out; other browsers stay signed in.
+pub async fn logout() -> Result<(), String> {
+    let resp = Request::post("/auth/logout")
+        .credentials(RequestCredentials::Include)
+        .send()
+        .await
+        .map_err(|e| format!("logout request failed: {e}"))?;
+    // 401: the login had already ended, which is what was asked for.
+    if resp.ok() || resp.status() == 401 {
+        Ok(())
+    } else {
+        Err(format!("logout HTTP {}", resp.status()))
+    }
+}
+
 /// Sets the first password on a device in no-password mode.
 pub async fn set_password(password: &str) -> Result<(), String> {
     let resp = Request::post("/auth/password-local")
@@ -75,6 +105,7 @@ pub async fn change_password(old: &str, new: &str) -> Result<(), String> {
     match resp.status() {
         s if (200..300).contains(&s) => Ok(()),
         401 => Err(tr("当前密码不正确", "Current password is incorrect").to_string()),
+        429 => Err(too_many_attempts()),
         s => Err(format!("change-password HTTP {s}")),
     }
 }
@@ -92,7 +123,7 @@ pub async fn login_local(password: &str) -> Result<(), String> {
     } else if resp.status() == 401 {
         Err(tr("密码不正确", "Incorrect password").to_string())
     } else if resp.status() == 429 {
-        Err(tr("尝试次数过多，请稍后再试", "Too many attempts, try again later").to_string())
+        Err(too_many_attempts())
     } else {
         Err(format!("login HTTP {}", resp.status()))
     }

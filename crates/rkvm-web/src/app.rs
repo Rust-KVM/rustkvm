@@ -114,6 +114,10 @@ pub fn App() -> impl IntoView {
         error.set(None);
         let mode = setup_mode.get();
         let pw = (mode == "password").then(|| setup_pw.get());
+        if let Some(problem) = pw.as_deref().and_then(rest::new_password_error) {
+            error.set(Some(problem.to_string()));
+            return;
+        }
         spawn_local(async move {
             match rest::setup(&mode, pw.as_deref()).await {
                 Ok(()) => {
@@ -135,6 +139,7 @@ pub fn App() -> impl IntoView {
         spawn_local(async move {
             match rest::login_local(&pw).await {
                 Ok(()) => {
+                    password.set(String::new());
                     needs_login.set(false);
                     connect_on_load.set(true);
                 }
@@ -262,6 +267,18 @@ pub fn App() -> impl IntoView {
                             quality.set(f);
                         }
                     });
+                }
+                // Signed out while the page was open: the password was changed,
+                // the login expired or the device was reset. Retrying cannot
+                // help, so ask to sign in (or set up) again.
+                Err(_) if rest::auth_required().await => {
+                    reconnecting.set(0);
+                    is_setup.set(rest::is_setup().await);
+                    needs_login.set(true);
+                    error.set(Some(
+                        i.t_now("登录已失效，请重新登录", "Signed out. Sign in again.").to_string(),
+                    ));
+                    conn_state.set("idle".to_string());
                 }
                 Err(e) => {
                     error.set(Some(e));
