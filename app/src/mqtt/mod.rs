@@ -1,12 +1,12 @@
 use tokio::sync::Mutex;
 
 mod commands;
+mod device;
 mod discovery;
 mod lifecycle;
 mod manager;
 mod publish;
 mod rpc;
-mod stubs;
 mod tls;
 mod types;
 
@@ -17,10 +17,9 @@ pub use rpc::{
     validate_base_topic,
 };
 pub use types::{
-    AtxState, DcPowerState, HaDevice, HaDiscoveryPayload, MQTT_PASSWORD_MASK, MqttCloudState,
-    MqttConfig, MqttJigglerState, MqttNetworkState, MqttSessionsState, MqttStatusPayload,
-    MqttStatusResponse, MqttSystemState, MqttTestResult, MqttUpdateState, MqttUsbState,
-    MqttVideoState, MqttVirtualMediaState,
+    AtxState, DcPowerState, MQTT_PASSWORD_MASK, MqttCloudState, MqttConfig, MqttJigglerState,
+    MqttNetworkState, MqttSessionsState, MqttStatusPayload, MqttStatusResponse, MqttSystemState,
+    MqttTestResult, MqttUpdateState, MqttUsbState, MqttVideoState, MqttVirtualMediaState,
 };
 
 pub(crate) static MQTT_MANAGER: tokio::sync::OnceCell<Mutex<Option<MqttManager>>> =

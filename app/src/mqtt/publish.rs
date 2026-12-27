@@ -3,15 +3,15 @@ use std::time::Duration;
 use serde_json as json;
 use tracing::{error, warn};
 
-use super::manager::MqttManager;
-use super::stubs::{
+use super::device::{
     get_active_sessions, get_available_images, get_installed_version, get_network_state,
     get_system_state, get_usb_state, get_video_state, get_virtual_media_mount_info,
     is_cloud_connected, is_jiggler_enabled,
 };
+use super::manager::MqttManager;
 use super::types::{
-    AtxState, DcPowerState, HaDiscoveryPayload, MqttCloudState, MqttJigglerState, MqttNetworkState,
-    MqttSessionsState, MqttUpdateState, MqttUsbState, MqttVirtualMediaState, PUBLISH_TIMEOUT,
+    AtxState, DcPowerState, MqttCloudState, MqttJigglerState, MqttNetworkState, MqttSessionsState,
+    MqttUpdateState, MqttUsbState, MqttVirtualMediaState, PUBLISH_TIMEOUT,
 };
 
 impl MqttManager {
@@ -32,7 +32,7 @@ impl MqttManager {
             return;
         }
         let state = get_video_state().await;
-        self.publish_json(&self.topic(&["video", "state"]), &state, true).await;
+        self.publish_json(&self.topic("video/state"), &state, true).await;
     }
 
     pub async fn publish_usb_state(&self) {
@@ -40,7 +40,7 @@ impl MqttManager {
             return;
         }
         let state = MqttUsbState { state: get_usb_state() };
-        self.publish_json(&self.topic(&["usb", "state"]), &state, true).await;
+        self.publish_json(&self.topic("usb/state"), &state, true).await;
     }
 
     pub async fn publish_cloud_state(&self) {
@@ -48,7 +48,7 @@ impl MqttManager {
             return;
         }
         let state = MqttCloudState { connected: is_cloud_connected() };
-        self.publish_json(&self.topic(&["cloud", "state"]), &state, true).await;
+        self.publish_json(&self.topic("cloud/state"), &state, true).await;
     }
 
     pub async fn publish_sessions_state(&self) {
@@ -56,7 +56,7 @@ impl MqttManager {
             return;
         }
         let state = MqttSessionsState { active_sessions: get_active_sessions().await };
-        self.publish_json(&self.topic(&["sessions", "state"]), &state, true).await;
+        self.publish_json(&self.topic("sessions/state"), &state, true).await;
     }
 
     pub async fn publish_jiggler_state(&self) {
@@ -64,7 +64,7 @@ impl MqttManager {
             return;
         }
         let state = MqttJigglerState { enabled: is_jiggler_enabled().await };
-        self.publish_json(&self.topic(&["jiggler", "state"]), &state, true).await;
+        self.publish_json(&self.topic("jiggler/state"), &state, true).await;
     }
 
     pub async fn publish_network_state(&self) {
@@ -73,7 +73,7 @@ impl MqttManager {
         }
         let net = get_network_state().await;
         let state = MqttNetworkState { ip_address: net.0, hostname: net.1 };
-        self.publish_json(&self.topic(&["network", "state"]), &state, true).await;
+        self.publish_json(&self.topic("network/state"), &state, true).await;
     }
 
     pub async fn publish_system_state(&self) {
@@ -81,7 +81,7 @@ impl MqttManager {
             return;
         }
         let state = get_system_state().await;
-        self.publish_json(&self.topic(&["system", "state"]), &state, true).await;
+        self.publish_json(&self.topic("system/state"), &state, true).await;
     }
 
     pub async fn publish_virtual_media_state(&self) {
@@ -92,7 +92,7 @@ impl MqttManager {
         let (mounted_image, source) = get_virtual_media_mount_info();
         let state = MqttVirtualMediaState { mounted_image, source };
 
-        self.publish_json(&self.topic(&["virtual_media", "state"]), &state, true).await;
+        self.publish_json(&self.topic("virtual_media/state"), &state, true).await;
 
         if self.enable_ha_discovery && self.enable_actions {
             let mut vm_options = get_available_images().await;
@@ -105,30 +105,7 @@ impl MqttManager {
                 *last_options = vm_options.clone();
                 drop(last_options);
 
-                let device = self.ha_device_info();
-                self.publish_discovery(
-                    "select",
-                    "virtual_media",
-                    HaDiscoveryPayload {
-                        name: "Virtual Media".to_string(),
-                        unique_id: format!("rustkvm_{}_virtual_media", self.device_id),
-                        state_topic: Some(self.topic(&["virtual_media", "state"])),
-                        command_topic: Some(self.topic(&["virtual_media", "set"])),
-                        value_template: Some("{{ value_json.mounted_image }}".to_string()),
-                        options: Some(vm_options),
-                        icon: Some("mdi:disc".to_string()),
-                        json_attributes_topic: Some(self.topic(&["virtual_media", "state"])),
-                        json_attributes_template: Some(
-                            "{{ {'source': value_json.source} | tojson }}".to_string(),
-                        ),
-                        availability_topic: self.topic(&["status"]),
-                        availability_template: "{{ 'online' if value_json.online else 'offline' }}"
-                            .to_string(),
-                        device: Some(device),
-                        ..Default::default()
-                    },
-                )
-                .await;
+                self.publish_virtual_media_options(&vm_options).await;
             }
         }
     }
@@ -138,14 +115,14 @@ impl MqttManager {
             return;
         }
         let state = MqttUpdateState { installed_version: get_installed_version() };
-        self.publish_json(&self.topic(&["update", "state"]), &state, true).await;
+        self.publish_json(&self.topic("update/state"), &state, true).await;
     }
 
     pub async fn publish_dc_state(&self, state: &DcPowerState) {
         if !self.is_connected() {
             return;
         }
-        self.publish_json(&self.topic(&["dc", "state"]), state, true).await;
+        self.publish_json(&self.topic("dc/state"), state, true).await;
     }
 
     pub async fn publish_atx_state(&self, state: &AtxState) {
@@ -154,7 +131,7 @@ impl MqttManager {
         }
 
         if self.debounce_ms == 0 {
-            self.publish_json(&self.topic(&["atx", "state"]), state, true).await;
+            self.publish_json(&self.topic("atx/state"), state, true).await;
             return;
         }
 
@@ -199,7 +176,7 @@ impl MqttManager {
 
         let debounce_ms = self.debounce_ms;
 
-        let topic = self.topic(&["atx", "state"]);
+        let topic = self.topic("atx/state");
         let client = self.client.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
@@ -223,6 +200,6 @@ impl MqttManager {
 
     async fn publish_atx_state_locked(&self, state: &AtxState) {
         *self.atx_last_published.lock().await = Some(*state);
-        self.publish_json(&self.topic(&["atx", "state"]), state, true).await;
+        self.publish_json(&self.topic("atx/state"), state, true).await;
     }
 }

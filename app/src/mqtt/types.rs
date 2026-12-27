@@ -133,68 +133,6 @@ pub struct MqttVirtualMediaState {
 pub use crate::power::{AtxState, DcPowerState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HaDevice {
-    pub identifiers: Vec<String>,
-    pub name: String,
-    pub manufacturer: String,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sw_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub serial_number: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub configuration_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct HaDiscoveryPayload {
-    pub name: String,
-    pub unique_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub state_topic: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command_topic: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub value_template: Option<String>,
-    pub availability_topic: String,
-    pub availability_template: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device: Option<HaDevice>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device_class: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unit_of_measurement: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub state_class: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub payload_on: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub payload_off: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub payload_press: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub entity_category: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_entity_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled_by_default: Option<bool>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub json_attributes_topic: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub json_attributes_template: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<Vec<String>>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub release_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MqttStatusResponse {
     pub connected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,12 +149,3 @@ pub struct MqttTestResult {
 pub(super) const PUBLISH_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) const TEST_MQTT_CONNECTION_TIMEOUT: u64 = 5;
-
-pub(super) fn build_topic(base: &str, parts: &[&str]) -> String {
-    let mut result = base.to_string();
-    for part in parts {
-        use std::fmt::Write;
-        write!(&mut result, "/{}", part).ok();
-    }
-    result
-}

@@ -5,8 +5,8 @@ use anyhow::{Context, Result};
 use tracing::{info, warn};
 
 use super::MQTT_MANAGER;
+use super::device::{get_active_extension, get_current_atx_state, get_dc_state, get_device_id};
 use super::manager::MqttManager;
-use super::stubs::{get_active_extension, get_current_atx_state, get_dc_state, get_device_id};
 use super::types::{MqttConfig, MqttStatusPayload};
 
 const MQTT_CONFIG_PATH: &str = "/userdata/rustkvm/mqtt-config.toml";
@@ -119,8 +119,7 @@ async fn start_periodic_status_updates(interval: Duration) {
                 continue;
             }
 
-            mgr.publish_json(&mgr.topic(&["status"]), &MqttStatusPayload { online: true }, true)
-                .await;
+            mgr.publish_json(&mgr.topic("status"), &MqttStatusPayload { online: true }, true).await;
 
             let active_ext = get_active_extension().await;
             match active_ext.as_str() {

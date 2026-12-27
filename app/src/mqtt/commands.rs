@@ -2,23 +2,23 @@ use std::time::Duration;
 
 use tracing::{debug, error, info, warn};
 
-use super::manager::MqttManager;
-use super::stubs::{
+use super::device::{
     is_virtual_media_mounted, mount_with_storage, press_atx_power_button, press_atx_reset_button,
     reboot_device, set_dc_power_state, set_dc_restore_state, set_jiggler_state, unmount_image,
 };
+use super::manager::MqttManager;
 
 impl MqttManager {
     pub(super) async fn subscribe_commands(&self) {
         let commands: &[(&str, rumqttc::QoS)] = &[
-            (&self.topic(&["dc_power", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["dc_restore", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["atx_power_short", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["atx_power_long", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["atx_reset", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["jiggler", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["reboot", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["virtual_media", "set"]), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("dc_power/set"), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("dc_restore/set"), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("atx_power_short/set"), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("atx_power_long/set"), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("atx_reset/set"), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("jiggler/set"), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("reboot/set"), rumqttc::QoS::AtLeastOnce),
+            (&self.topic("virtual_media/set"), rumqttc::QoS::AtLeastOnce),
         ];
 
         for (topic, _qos) in commands {

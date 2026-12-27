@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 use super::MQTT_MANAGER;
-use super::types::{AtxState, MqttConfig, MqttStatusPayload, PUBLISH_TIMEOUT, build_topic};
+use super::types::{AtxState, MqttConfig, MqttStatusPayload, PUBLISH_TIMEOUT};
 
 pub(crate) struct MqttManager {
     pub(super) client: rumqttc::AsyncClient,
@@ -64,7 +64,7 @@ impl MqttManager {
         mqtt_options.set_clean_session(false);
         mqtt_options.set_max_packet_size(256 * 1024, 256 * 1024);
 
-        let will_topic = build_topic(&base_topic, &["status"]);
+        let will_topic = format!("{base_topic}/status");
         let will_payload = json::to_string(&MqttStatusPayload { online: false })?;
         mqtt_options.set_last_will(rumqttc::LastWill::new(
             &will_topic,
@@ -106,8 +106,8 @@ impl MqttManager {
         Ok(manager)
     }
 
-    pub(super) fn topic(&self, parts: &[&str]) -> String {
-        build_topic(&self.base_topic, parts)
+    pub(super) fn topic(&self, path: &str) -> String {
+        format!("{}/{path}", self.base_topic)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -167,8 +167,7 @@ impl MqttManager {
         self.connected.store(true, Ordering::Relaxed);
         *self.last_error.lock().await = String::new();
 
-        self.publish_json(&self.topic(&["status"]), &MqttStatusPayload { online: true }, true)
-            .await;
+        self.publish_json(&self.topic("status"), &MqttStatusPayload { online: true }, true).await;
 
         if self.enable_ha_discovery {
             self.publish_ha_discovery().await;
@@ -192,8 +191,7 @@ impl MqttManager {
         *last_error = String::new();
         drop(last_error);
 
-        self.publish_json(&self.topic(&["status"]), &MqttStatusPayload { online: false }, true)
-            .await;
+        self.publish_json(&self.topic("status"), &MqttStatusPayload { online: false }, true).await;
 
         let _ = self.client.disconnect().await;
 

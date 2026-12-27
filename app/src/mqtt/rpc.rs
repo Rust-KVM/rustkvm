@@ -3,8 +3,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 
 use super::MQTT_MANAGER;
+use super::device::get_device_id;
 use super::lifecycle::{get_mqtt_config, restart_mqtt, save_mqtt_config};
-use super::stubs::get_device_id;
 use super::tls::build_tls_config;
 use super::types::{
     MQTT_PASSWORD_MASK, MqttConfig, MqttStatusResponse, MqttTestResult,

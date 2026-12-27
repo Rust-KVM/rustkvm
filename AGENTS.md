@@ -145,7 +145,7 @@ lib.rs                   # module roots (see below)
 ├── mqtt/                # rumqttc client + Home Assistant integration
 │   ├── manager.rs / lifecycle.rs / commands.rs / publish.rs
 │   ├── discovery.rs     # HA discovery payloads
-│   ├── rpc.rs / stubs.rs / tls.rs / types.rs
+│   ├── device.rs / rpc.rs / tls.rs / types.rs
 ├── observability/       # Prometheus metrics + live log-level reload
 │   ├── metrics.rs       # app_info, video/audio frame counters, RPC call counter + latency histogram
 │   ├── log_buffer.rs    # tracing layer: last 1000 events in a ring buffer; `getRecentLogs` RPC / `get_logs` MCP tool
