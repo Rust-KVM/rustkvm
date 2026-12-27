@@ -514,7 +514,7 @@ impl MqttManager {
             self.remove_discovery("button", "reboot").await;
         }
 
-        let mut firmware_payload = HaDiscoveryPayload {
+        let firmware_payload = HaDiscoveryPayload {
             name: "Firmware".to_string(),
             unique_id: format!("rustkvm_{}_firmware", self.device_id),
             state_topic: Some(self.topic(&["update", "state"])),
@@ -526,10 +526,6 @@ impl MqttManager {
             device: Some(device.clone()),
             ..Default::default()
         };
-        if actions_enabled {
-            firmware_payload.command_topic = Some(self.topic(&["update", "install"]));
-            firmware_payload.payload_install = Some("INSTALL".to_string());
-        }
         self.publish_discovery("update", "firmware", firmware_payload).await;
 
         let active_extension = get_active_extension().await;

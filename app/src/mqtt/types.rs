@@ -107,13 +107,11 @@ pub struct MqttNetworkState {
     pub hostname: String,
 }
 
+/// The device has no update channel, so it reports only what it runs. Home Assistant shows
+/// the update entity as "unknown" until a `latest_version` is published.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MqttUpdateState {
     pub installed_version: String,
-    pub latest_version: String,
-    pub in_progress: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub update_percentage: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,12 +191,6 @@ pub struct HaDiscoveryPayload {
     pub options: Option<Vec<String>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub latest_version_topic: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub latest_version_template: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub payload_install: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub release_url: Option<String>,
 }
 
@@ -217,8 +209,6 @@ pub struct MqttTestResult {
 }
 
 pub(super) const PUBLISH_TIMEOUT: Duration = Duration::from_secs(5);
-
-pub(super) const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(600);
 
 pub(super) const TEST_MQTT_CONNECTION_TIMEOUT: u64 = 5;
 

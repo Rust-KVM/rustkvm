@@ -1,4 +1,3 @@
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json as json;
@@ -7,13 +6,12 @@ use tracing::{error, warn};
 use super::manager::MqttManager;
 use super::stubs::{
     get_active_sessions, get_available_images, get_installed_version, get_network_state,
-    get_ota_progress, get_system_state, get_update_status, get_usb_state, get_video_state,
-    get_virtual_media_mount_info, is_cloud_connected, is_jiggler_enabled, is_ota_updating,
+    get_system_state, get_usb_state, get_video_state, get_virtual_media_mount_info,
+    is_cloud_connected, is_jiggler_enabled,
 };
 use super::types::{
     AtxState, DcPowerState, HaDiscoveryPayload, MqttCloudState, MqttJigglerState, MqttNetworkState,
     MqttSessionsState, MqttUpdateState, MqttUsbState, MqttVirtualMediaState, PUBLISH_TIMEOUT,
-    UPDATE_CHECK_INTERVAL,
 };
 
 impl MqttManager {
@@ -139,66 +137,8 @@ impl MqttManager {
         if !self.is_connected() {
             return;
         }
-
-        let ota_updating = is_ota_updating();
-        let update_requested = self.update_requested.load(Ordering::Relaxed);
-
-        if update_requested && !ota_updating {
-            self.update_requested.store(false, Ordering::Relaxed);
-        }
-
-        let updating = ota_updating || self.update_requested.load(Ordering::Relaxed);
-
-        let mut update_payload = MqttUpdateState {
-            installed_version: get_installed_version(),
-            latest_version: get_installed_version(),
-            in_progress: false,
-            update_percentage: None,
-        };
-
-        if updating {
-            let latest = self.last_known_latest_version.lock().await;
-            if !latest.is_empty() {
-                update_payload.latest_version = latest.clone();
-            }
-            update_payload.in_progress = true;
-            update_payload.update_percentage = Some(get_ota_progress());
-
-            *self.last_update_check.lock().await = None;
-        } else {
-            let now = std::time::Instant::now();
-            let mut last_check = self.last_update_check.lock().await;
-
-            let cached = if let Some(ref last) = *last_check {
-                if now.duration_since(*last) < UPDATE_CHECK_INTERVAL {
-                    self.last_update_payload.lock().await.clone()
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            if let Some(cached) = cached {
-                update_payload = cached;
-                update_payload.installed_version = get_installed_version();
-            } else {
-                if let Some(status) = get_update_status() {
-                    update_payload.installed_version = status.installed_version;
-                    if status.update_available {
-                        update_payload.latest_version = status.latest_version.clone();
-                        *self.last_known_latest_version.lock().await = status.latest_version;
-                    }
-                }
-                update_payload.in_progress = false;
-                update_payload.update_percentage = None;
-
-                *self.last_update_payload.lock().await = Some(update_payload.clone());
-                *last_check = Some(now);
-            }
-        }
-
-        self.publish_json(&self.topic(&["update", "state"]), &update_payload, true).await;
+        let state = MqttUpdateState { installed_version: get_installed_version() };
+        self.publish_json(&self.topic(&["update", "state"]), &state, true).await;
     }
 
     pub async fn publish_dc_state(&self, state: &DcPowerState) {

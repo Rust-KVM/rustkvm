@@ -1,15 +1,12 @@
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tracing::{debug, error, info, warn};
 
 use super::manager::MqttManager;
 use super::stubs::{
-    get_installed_version, is_virtual_media_mounted, mount_with_storage, press_atx_power_button,
-    press_atx_reset_button, reboot_device, set_dc_power_state, set_dc_restore_state,
-    set_jiggler_state, trigger_ota_update, unmount_image,
+    is_virtual_media_mounted, mount_with_storage, press_atx_power_button, press_atx_reset_button,
+    reboot_device, set_dc_power_state, set_dc_restore_state, set_jiggler_state, unmount_image,
 };
-use super::types::MqttUpdateState;
 
 impl MqttManager {
     pub(super) async fn subscribe_commands(&self) {
@@ -21,7 +18,6 @@ impl MqttManager {
             (&self.topic(&["atx_reset", "set"]), rumqttc::QoS::AtLeastOnce),
             (&self.topic(&["jiggler", "set"]), rumqttc::QoS::AtLeastOnce),
             (&self.topic(&["reboot", "set"]), rumqttc::QoS::AtLeastOnce),
-            (&self.topic(&["update", "install"]), rumqttc::QoS::AtLeastOnce),
             (&self.topic(&["virtual_media", "set"]), rumqttc::QoS::AtLeastOnce),
         ];
 
@@ -52,7 +48,6 @@ impl MqttManager {
             "atx_reset/set" => self.handle_atx_reset_command().await,
             "jiggler/set" => self.handle_jiggler_command(payload).await,
             "reboot/set" => self.handle_reboot_command().await,
-            "update/install" => self.handle_update_install_command().await,
             "virtual_media/set" => self.handle_virtual_media_command(payload).await,
             _ => {
                 debug!("Unknown MQTT command topic: {}", topic);
@@ -173,40 +168,6 @@ impl MqttManager {
         info!("received reboot command via MQTT");
         if let Err(e) = reboot_device() {
             error!("failed to reboot: {}", e);
-        }
-    }
-
-    async fn handle_update_install_command(&self) {
-        if !self.actions_allowed() {
-            warn!("update install command rejected: actions are disabled");
-            return;
-        }
-        info!("received update install command via MQTT");
-
-        self.update_requested.store(true, Ordering::Relaxed);
-
-        let latest_ver = {
-            let guard = self.last_known_latest_version.lock().await;
-            let lv = guard.clone();
-            if lv.is_empty() { get_installed_version() } else { lv }
-        };
-
-        self.publish_json(
-            &self.topic(&["update", "state"]),
-            &MqttUpdateState {
-                installed_version: get_installed_version(),
-                latest_version: latest_ver,
-                in_progress: true,
-                update_percentage: Some(0.0),
-            },
-            true,
-        )
-        .await;
-
-        if let Err(e) = trigger_ota_update() {
-            error!("failed to start update: {}", e);
-            self.update_requested.store(false, Ordering::Relaxed);
-            self.publish_update_state().await;
         }
     }
 

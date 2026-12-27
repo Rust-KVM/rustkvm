@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use tracing::debug;
 
 use super::types::{AtxState, DcPowerState, MqttSystemState, MqttVideoState};
 use crate::power;
@@ -49,11 +48,6 @@ pub(super) fn reboot_device() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(5)).await;
         std::process::exit(0);
     });
-    Ok(())
-}
-
-pub(super) fn trigger_ota_update() -> Result<()> {
-    debug!("triggerOTAUpdate — OTA not yet implemented (no auto-update channel)");
     Ok(())
 }
 
@@ -224,24 +218,6 @@ pub(super) fn get_virtual_media_mount_info() -> (String, String) {
 
 pub(super) fn get_installed_version() -> String {
     crate::version::built_app_version().to_string()
-}
-
-pub(super) struct UpdateStatus {
-    pub(super) installed_version: String,
-    pub(super) latest_version: String,
-    pub(super) update_available: bool,
-}
-
-pub(super) fn get_update_status() -> Option<UpdateStatus> {
-    None
-}
-
-pub(super) fn is_ota_updating() -> bool {
-    false
-}
-
-pub(super) fn get_ota_progress() -> f32 {
-    0.0
 }
 
 pub(super) async fn get_active_extension() -> String {
