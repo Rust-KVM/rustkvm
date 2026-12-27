@@ -1,8 +1,3 @@
-use std::time::Duration;
-
-use serde_json as json;
-use tracing::{error, warn};
-
 use super::device::{
     get_active_sessions, get_available_images, get_installed_version, get_network_state,
     get_system_state, get_usb_state, get_video_state, get_virtual_media_mount_info,
@@ -11,7 +6,7 @@ use super::device::{
 use super::manager::MqttManager;
 use super::types::{
     AtxState, DcPowerState, MqttCloudState, MqttJigglerState, MqttNetworkState, MqttSessionsState,
-    MqttUpdateState, MqttUsbState, MqttVirtualMediaState, PUBLISH_TIMEOUT,
+    MqttUpdateState, MqttUsbState, MqttVirtualMediaState,
 };
 
 impl MqttManager {
@@ -129,77 +124,6 @@ impl MqttManager {
         if !self.is_connected() {
             return;
         }
-
-        if self.debounce_ms == 0 {
-            self.publish_json(&self.topic("atx/state"), state, true).await;
-            return;
-        }
-
-        let state = *state;
-        let mut mu = self.atx_debounce_mu.lock().await;
-        let last = *self.atx_last_published.lock().await;
-
-        let Some(last) = last else {
-            self.publish_atx_state_locked(&state).await;
-            return;
-        };
-
-        if state.power != last.power {
-            mu.timer_active = false;
-            mu.pending_state = None;
-            self.publish_atx_state_locked(&state).await;
-            return;
-        }
-
-        if state.hdd {
-            if mu.timer_active {
-                mu.timer_active = false;
-                mu.pending_state = None;
-            }
-            if !last.hdd {
-                self.publish_atx_state_locked(&state).await;
-            }
-            return;
-        }
-
-        if !last.hdd {
-            return;
-        }
-
-        if mu.timer_active {
-            return;
-        }
-
-        mu.timer_active = true;
-        mu.pending_state = Some(state);
-        drop(mu);
-
-        let debounce_ms = self.debounce_ms;
-
-        let topic = self.topic("atx/state");
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
-            let data = json::to_string(&state).unwrap_or_default();
-            match tokio::time::timeout(
-                PUBLISH_TIMEOUT,
-                client.publish(&topic, rumqttc::QoS::AtLeastOnce, true, data.into_bytes()),
-            )
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    error!("Failed to publish ATX state (debounced): {}", e);
-                }
-                Err(_) => {
-                    warn!("MQTT publish timed out for ATX state (debounced)");
-                }
-            }
-        });
-    }
-
-    async fn publish_atx_state_locked(&self, state: &AtxState) {
-        *self.atx_last_published.lock().await = Some(*state);
         self.publish_json(&self.topic("atx/state"), state, true).await;
     }
 }

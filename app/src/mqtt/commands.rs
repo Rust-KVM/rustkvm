@@ -10,23 +10,19 @@ use super::manager::MqttManager;
 
 impl MqttManager {
     pub(super) async fn subscribe_commands(&self) {
-        let commands: &[(&str, rumqttc::QoS)] = &[
-            (&self.topic("dc_power/set"), rumqttc::QoS::AtLeastOnce),
-            (&self.topic("dc_restore/set"), rumqttc::QoS::AtLeastOnce),
-            (&self.topic("atx_power_short/set"), rumqttc::QoS::AtLeastOnce),
-            (&self.topic("atx_power_long/set"), rumqttc::QoS::AtLeastOnce),
-            (&self.topic("atx_reset/set"), rumqttc::QoS::AtLeastOnce),
-            (&self.topic("jiggler/set"), rumqttc::QoS::AtLeastOnce),
-            (&self.topic("reboot/set"), rumqttc::QoS::AtLeastOnce),
-            (&self.topic("virtual_media/set"), rumqttc::QoS::AtLeastOnce),
-        ];
-
-        for (topic, _qos) in commands {
-            match self.client.subscribe(&**topic, rumqttc::QoS::AtLeastOnce).await {
-                Ok(()) => {}
-                Err(e) => {
-                    error!("Failed to subscribe to topic {}: {}", topic, e);
-                }
+        for command in [
+            "dc_power/set",
+            "dc_restore/set",
+            "atx_power_short/set",
+            "atx_power_long/set",
+            "atx_reset/set",
+            "jiggler/set",
+            "reboot/set",
+            "virtual_media/set",
+        ] {
+            let topic = self.topic(command);
+            if let Err(e) = self.client.subscribe(&topic, rumqttc::QoS::AtLeastOnce).await {
+                error!("Failed to subscribe to topic {}: {}", topic, e);
             }
         }
 

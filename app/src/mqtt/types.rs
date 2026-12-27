@@ -16,8 +16,6 @@ pub struct MqttConfig {
     pub tls_insecure: bool,
     pub enable_ha_discovery: bool,
     pub enable_actions: bool,
-    #[serde(default)]
-    pub debounce_ms: u64,
 }
 
 fn default_base_topic() -> String {
@@ -37,7 +35,6 @@ impl Default for MqttConfig {
             tls_insecure: false,
             enable_ha_discovery: true,
             enable_actions: false,
-            debounce_ms: 0,
         }
     }
 }

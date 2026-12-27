@@ -114,22 +114,11 @@ pub(super) async fn get_active_sessions() -> u32 {
 }
 
 pub(super) async fn get_network_state() -> (String, String) {
-    let ip = get_local_ip().unwrap_or_default();
-    let hostname = get_hostname().await;
-    (ip, hostname)
+    (get_local_ip(), get_hostname().await)
 }
 
-fn get_local_ip() -> Option<String> {
-    if let Ok(ifaces) = if_addrs::get_if_addrs() {
-        for iface in ifaces {
-            if !iface.is_loopback()
-                && let if_addrs::IfAddr::V4(v4) = iface.addr
-            {
-                return Some(v4.ip.to_string());
-            }
-        }
-    }
-    None
+fn get_local_ip() -> String {
+    rkvm_net::local_ip::local_ip().map(|ip| ip.to_string()).unwrap_or_default()
 }
 
 async fn get_hostname() -> String {
@@ -179,19 +168,9 @@ pub(super) async fn get_system_state() -> MqttSystemState {
         }
     }
 
-    let images_dir = "/userdata/rustkvm/images";
-    // SAFETY: `path` is a valid NUL-terminated C string that outlives the call, and
-    // `stat` is a correctly-sized, zero-initialised `statfs` that the kernel fills
-    // in. Its fields are only read after `statfs` returns 0 (success).
-    unsafe {
-        let mut stat: libc::statfs = std::mem::zeroed();
-        let path = std::ffi::CString::new(images_dir).unwrap_or_default();
-        if libc::statfs(path.as_ptr(), &mut stat) == 0 {
-            let total = stat.f_blocks as u64 * stat.f_bsize as u64;
-            let free = stat.f_bfree as u64 * stat.f_bsize as u64;
-            state.storage_used = (total - free) as i64;
-            state.storage_free = free as i64;
-        }
+    if let Ok(space) = crate::hardware::usb::storage::get_storage_space().await {
+        state.storage_used = space.bytes_used;
+        state.storage_free = space.bytes_free;
     }
 
     state
@@ -229,12 +208,10 @@ pub(super) fn get_current_atx_state() -> AtxState {
 }
 
 pub(super) fn get_network_config_url() -> String {
-    let ip = get_local_ip().unwrap_or_default();
-    if ip.is_empty() {
-        return String::new();
+    match get_local_ip() {
+        ip if ip.is_empty() => ip,
+        ip => format!("http://{ip}"),
     }
-    let scheme = "http";
-    format!("{}://{}", scheme, ip)
 }
 
 pub(super) fn get_sw_version_string() -> String {

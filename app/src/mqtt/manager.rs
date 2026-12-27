@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 use super::MQTT_MANAGER;
-use super::types::{AtxState, MqttConfig, MqttStatusPayload, PUBLISH_TIMEOUT};
+use super::types::{MqttConfig, MqttStatusPayload, PUBLISH_TIMEOUT};
 
 pub(crate) struct MqttManager {
     pub(super) client: rumqttc::AsyncClient,
@@ -17,22 +17,12 @@ pub(crate) struct MqttManager {
     pub(super) base_topic: String,
     pub(super) connected: AtomicBool,
     pub(super) last_error: Mutex<String>,
-    pub(super) debounce_ms: u64,
     pub(super) enable_ha_discovery: bool,
     pub(super) enable_actions: bool,
 
     pub(super) shutdown: Arc<tokio::sync::Notify>,
 
-    pub(super) atx_debounce_mu: Mutex<AtxDebounceState>,
-    pub(super) atx_last_published: Mutex<Option<AtxState>>,
-
     pub(super) last_vm_options: Mutex<Vec<String>>,
-}
-
-#[derive(Default)]
-pub(super) struct AtxDebounceState {
-    pub(super) timer_active: bool,
-    pub(super) pending_state: Option<AtxState>,
 }
 
 impl MqttManager {
@@ -81,7 +71,6 @@ impl MqttManager {
 
         let enable_ha_discovery = cfg.enable_ha_discovery;
         let enable_actions = cfg.enable_actions;
-        let debounce_ms = cfg.debounce_ms;
 
         let manager = Self {
             client,
@@ -89,12 +78,9 @@ impl MqttManager {
             base_topic,
             connected: AtomicBool::new(false),
             last_error: Mutex::new(String::new()),
-            debounce_ms,
             enable_ha_discovery,
             enable_actions,
             shutdown: Arc::new(tokio::sync::Notify::new()),
-            atx_debounce_mu: Mutex::new(AtxDebounceState::default()),
-            atx_last_published: Mutex::new(None),
             last_vm_options: Mutex::new(Vec::new()),
         };
 
