@@ -8,10 +8,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tracing::{Instrument, debug, error, warn};
-use webrtc::data_channel::data_channel_message::DataChannelMessage;
 
 use super::types::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
-use crate::session::Session;
 
 type RpcHandler =
     Box<dyn Fn(Option<Value>) -> BoxFuture<'static, Result<Value>> + Send + Sync + 'static>;
@@ -249,6 +247,7 @@ fn to_result<R: Serialize>(result: R) -> Result<Value> {
     serde_json::to_value(result).map_err(|e| anyhow!("Serialization failed: {e}"))
 }
 
+#[derive(Clone)]
 pub struct JsonRpcProcessor {
     registry: Arc<RpcRegistry>,
 }
@@ -258,27 +257,27 @@ impl JsonRpcProcessor {
         Self { registry }
     }
 
-    pub async fn handle_message(&self, message: DataChannelMessage, session: &Session) {
-        let response = self.dispatch(&message.data).await;
-        if let Err(e) = self.send_response(&response, session).await {
-            error!("Failed to send RPC response: {}", e);
+    pub async fn dispatch(&self, data: &[u8]) -> JsonRpcResponse {
+        match Self::parse(data) {
+            Ok(request) => self.run(request).await,
+            Err(response) => *response,
         }
     }
 
-    pub async fn dispatch(&self, data: &[u8]) -> JsonRpcResponse {
-        let request: JsonRpcRequest = match serde_json::from_slice(data) {
-            Ok(req) => req,
-            Err(e) => {
-                warn!("Failed to parse JSON-RPC request: {}", e);
-                return JsonRpcResponse {
-                    jsonrpc: "2.0".to_string(),
-                    result: None,
-                    error: Some(JsonRpcError::parse_error()),
-                    id: None,
-                };
-            }
-        };
+    /// Fails with the response to send back.
+    pub fn parse(data: &[u8]) -> Result<JsonRpcRequest, Box<JsonRpcResponse>> {
+        serde_json::from_slice(data).map_err(|e| {
+            warn!("Failed to parse JSON-RPC request: {}", e);
+            Box::new(JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                result: None,
+                error: Some(JsonRpcError::parse_error()),
+                id: None,
+            })
+        })
+    }
 
+    pub async fn run(&self, request: JsonRpcRequest) -> JsonRpcResponse {
         debug!("Received RPC request: method={}, id={:?}", request.method, request.id);
 
         let Some(handler) = self.registry.handlers.get(&request.method) else {
@@ -313,20 +312,5 @@ impl JsonRpcProcessor {
                 }
             }
         }
-    }
-
-    async fn send_response(&self, response: &JsonRpcResponse, session: &Session) -> Result<()> {
-        let response_json = serde_json::to_string(response)?;
-        debug!("Sending JSON-RPC response: {}", response_json);
-
-        if let Some(rpc_channel) = &session.rpc_channel {
-            if let Err(e) = rpc_channel.send_text(response_json).await {
-                return Err(anyhow!("Failed to send RPC response: {}", e));
-            }
-        } else {
-            warn!("No RPC channel available for session: {}", session.id);
-        }
-
-        Ok(())
     }
 }
