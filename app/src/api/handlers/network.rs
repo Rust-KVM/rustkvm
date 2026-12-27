@@ -248,7 +248,7 @@ pub async fn set_cloud_url(params: CloudUrlParams) -> Result<Value> {
     Ok(Value::Null)
 }
 
-pub fn get_tailscale_status() -> Result<Value> {
-    let status = rkvm_net::tailscale::get_status()?;
+pub async fn get_tailscale_status() -> Result<Value> {
+    let status = tokio::task::spawn_blocking(rkvm_net::tailscale::get_status).await??;
     Ok(serde_json::to_value(status)?)
 }

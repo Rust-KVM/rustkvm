@@ -16,8 +16,11 @@ pub struct WakeOnLanDevice {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KeyboardMacroStep {
+    #[serde(default)]
     pub keys: Vec<String>,
+    #[serde(default)]
     pub modifiers: Vec<String>,
+    #[serde(default)]
     pub delay: u32,
 }
 

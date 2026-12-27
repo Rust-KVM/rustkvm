@@ -14,6 +14,19 @@ are `vX.Y.Z` and must match the workspace version in `Cargo.toml`.
   data channel, the `/developer/pprof` routes, and the update check, automatic update and
   pre-release switches in Settings. Settings now links to the releases page instead.
 
+### Changed
+
+- All typed RPC methods read their parameters the same way: directly or wrapped in
+  `{"params": {...}}`, with numbers also accepted as strings.
+
+### Fixed
+
+- One slow call over the web UI's connection (screen text, MQTT test) no longer holds up the
+  calls after it.
+- `setEDID` without an `edid` field is refused instead of restoring the default EDID, and
+  `setKeyboardMacros` refuses malformed steps instead of dropping parts of them.
+- RPC errors carry their cause, not only the outermost message.
+
 ## [0.1.0] - 2026-10-24
 
 Developer preview (prerelease).

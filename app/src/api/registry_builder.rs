@@ -109,7 +109,7 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_async_no_params("unmountImage", media::unmount_image);
     registry.register_async_typed("setMassStorageMode", media::set_mass_storage_mode);
     registry.register_async_no_params("getMassStorageMode", media::get_mass_storage_mode);
-    registry.register_typed("checkMountUrl", media::check_mount_url);
+    registry.register_async_typed("checkMountUrl", media::check_mount_url);
 
     registry.register_async_typed("startStorageFileUpload", media::start_storage_file_upload);
     registry.register_async_no_params("listStorageFiles", media::list_storage_files);
@@ -158,7 +158,7 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_no_params("getJigglerConfig", system::get_jiggler_config);
     registry.register_async_typed("setJigglerConfig", system::set_jiggler_config);
 
-    registry.register_no_params("getTailscaleStatus", network::get_tailscale_status);
+    registry.register_async_no_params("getTailscaleStatus", network::get_tailscale_status);
 
     registry.register_async_no_params("getMqttSettings", system::get_mqtt_settings);
     registry.register_async_typed("setMqttSettings", system::set_mqtt_settings);

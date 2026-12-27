@@ -98,6 +98,8 @@ lib.rs                   # module roots (see below)
 │   ├── registry.rs      # RpcRegistry: `register_typed` / `register_no_params` and their `register_async_*` variants share one parameter
 │   │                    # parser; transport-agnostic `JsonRpcProcessor::dispatch`; per-call counter + latency histogram
 │   ├── registry_builder.rs
+│   ├── call_queue.rs    # CallQueue: one per data channel; input calls in their own ordered queue, waiting calls (OCR, network) in
+│   │                    # parallel, the rest in arrival order
 │   ├── handlers/{hid,media,network,system,usb}.rs
 │   ├── events.rs        # broadcast events: usbState, keyboardLedState, failsafeMode, willReboot, networkState (videoInputState comes from video.rs)
 │   └── types.rs

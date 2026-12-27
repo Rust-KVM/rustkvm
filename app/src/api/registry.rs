@@ -303,11 +303,11 @@ impl JsonRpcProcessor {
                 id: request.id,
             },
             Err(e) => {
-                error!("RPC handler error: {}", e);
+                error!("RPC handler error: {e:#}");
                 JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     result: None,
-                    error: Some(JsonRpcError::internal_error(Some(e.to_string()))),
+                    error: Some(JsonRpcError::internal_error(Some(format!("{e:#}")))),
                     id: request.id,
                 }
             }

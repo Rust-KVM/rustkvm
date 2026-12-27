@@ -11,6 +11,12 @@ async fn call_json(request: Value) -> JsonRpcResponse {
     call(&serde_json::to_vec(&request).unwrap()).await
 }
 
+async fn error_detail(method: &str, params: Value) -> String {
+    let request = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 4});
+    let error = call_json(request).await.error.expect("the call must fail");
+    error.data.and_then(|d| d.as_str().map(str::to_string)).expect("error detail")
+}
+
 #[test]
 fn registered_methods_match_snapshot() {
     let registry = create_default_registry();
@@ -72,12 +78,6 @@ async fn invalid_params_return_internal_error_with_detail() {
 
 #[tokio::test]
 async fn typed_params_accept_the_same_shapes_in_sync_and_async_methods() {
-    async fn error_detail(method: &str, params: Value) -> String {
-        let request = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 4});
-        let error = call_json(request).await.error.expect("the call must fail");
-        error.data.and_then(|d| d.as_str().map(str::to_string)).expect("error detail")
-    }
-
     // Each value is rejected by the method itself, so its parameters were read.
     for (method, value, detail) in [
         ("emitTestLog", json!({"level": "LOUD"}), "Invalid log level: LOUD"),
@@ -97,5 +97,21 @@ async fn typed_params_accept_the_same_shapes_in_sync_and_async_methods() {
                 format!("Parameter conversion failed: missing field `{field}`")
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn malformed_params_are_rejected_instead_of_ignored() {
+    // Used to restore the default EDID.
+    assert_eq!(
+        error_detail("setEDID", json!({"EDID": "00ff"})).await,
+        "Parameter conversion failed: missing field `edid`"
+    );
+    // Used to save the macro without the parts it could not read.
+    for step in [json!("junk"), json!({"keys": ["a", 5]}), json!({"keys": ["a"], "delay": -1})] {
+        let detail =
+            error_detail("setKeyboardMacros", json!({"macros": [{"name": "n", "steps": [step]}]}));
+        let detail = detail.await;
+        assert!(detail.starts_with("Parameter conversion failed: invalid"), "{detail}");
     }
 }
