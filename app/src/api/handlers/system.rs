@@ -288,6 +288,18 @@ pub async fn set_dev_mode_state_handler(params: DevModeParams) -> Result<Value> 
     Ok(Value::Null)
 }
 
+/// Takes the TLS state itself or `{"state": {...}}`.
+pub async fn set_tls_state(params: Value) -> Result<()> {
+    let state: crate::tls::TlsState =
+        serde_json::from_value(params.get("state").cloned().unwrap_or(params))?;
+    crate::tls::apply_tls_state(
+        &state.mode,
+        state.certificate.as_deref(),
+        state.private_key.as_deref(),
+    )
+    .await
+}
+
 #[derive(Serialize)]
 pub struct UpdateStatusResponse {
     #[serde(rename = "updateAvailable")]
@@ -365,15 +377,7 @@ pub struct UpdateComponentsResponse {
     pub components: Vec<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
-pub struct CheckUpdateParams {
-    pub include_pre_release: Option<bool>,
-    pub params: Option<serde_json::Value>,
-}
-
-pub async fn check_update_components(
-    _params: CheckUpdateParams,
-) -> Result<UpdateComponentsResponse> {
+pub async fn check_update_components() -> Result<UpdateComponentsResponse> {
     Ok(UpdateComponentsResponse { has_update: false, components: vec![] })
 }
 
@@ -382,14 +386,7 @@ pub async fn try_update() -> Result<Value> {
     Ok(Value::Null)
 }
 
-#[derive(Deserialize)]
-pub struct TryUpdateComponentsParams {
-    pub params: Option<serde_json::Value>,
-    pub include_pre_release: Option<bool>,
-    pub reset_config: Option<bool>,
-}
-
-pub async fn try_update_components(_params: TryUpdateComponentsParams) -> Result<Value> {
+pub async fn try_update_components() -> Result<Value> {
     info!("Component update triggered via RPC");
     Ok(Value::Null)
 }

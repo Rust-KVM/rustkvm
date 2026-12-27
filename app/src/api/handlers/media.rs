@@ -315,23 +315,9 @@ pub fn check_mount_url(params: CheckMountUrlParams) -> Result<VirtualMediaUrlInf
     Ok(VirtualMediaUrlInfo { usable: r.usable, reason: r.reason, size: r.size })
 }
 
-#[derive(Deserialize)]
-pub struct RpcMountBuiltInImageParams {
-    pub filename: String,
-}
-
-pub async fn rpc_mount_built_in_image(params: RpcMountBuiltInImageParams) -> Result<Value> {
-    mount_built_in_image(MountBuiltInImageParams { filename: params.filename }).await
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct AudioConfig {
     pub enabled: bool,
-}
-
-#[derive(Deserialize)]
-pub struct SetAudioConfigParams {
-    pub params: AudioConfig,
 }
 
 pub async fn get_audio_config() -> Result<AudioConfig> {
@@ -339,8 +325,8 @@ pub async fn get_audio_config() -> Result<AudioConfig> {
     Ok(AudioConfig { enabled: cfg.audio_enabled })
 }
 
-pub async fn set_audio_config(params: SetAudioConfigParams) -> Result<AudioConfig> {
-    let enabled = params.params.enabled;
+pub async fn set_audio_config(params: AudioConfig) -> Result<AudioConfig> {
+    let enabled = params.enabled;
     crate::config::get_config_manager()
         .update(|cfg| {
             cfg.audio_enabled = enabled;

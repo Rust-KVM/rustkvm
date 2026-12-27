@@ -69,3 +69,33 @@ async fn invalid_params_return_internal_error_with_detail() {
     assert!(error.data.is_some());
     assert_eq!(resp.id, Some(json!(3)));
 }
+
+#[tokio::test]
+async fn typed_params_accept_the_same_shapes_in_sync_and_async_methods() {
+    async fn error_detail(method: &str, params: Value) -> String {
+        let request = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 4});
+        let error = call_json(request).await.error.expect("the call must fail");
+        error.data.and_then(|d| d.as_str().map(str::to_string)).expect("error detail")
+    }
+
+    // Each value is rejected by the method itself, so its parameters were read.
+    for (method, value, detail) in [
+        ("emitTestLog", json!({"level": "LOUD"}), "Invalid log level: LOUD"),
+        ("setDCRestoreState", json!({"state": 9}), "Invalid restore state: 9"),
+        ("setDCRestoreState", json!({"state": "9"}), "Invalid restore state: 9"),
+    ] {
+        for params in [value.clone(), json!({ "params": value })] {
+            let actual = error_detail(method, params).await;
+            assert!(actual.starts_with(detail), "{method}: {actual}");
+        }
+    }
+
+    for (method, field) in [("emitTestLog", "level"), ("setDCRestoreState", "state")] {
+        for params in [Value::Null, json!({}), json!({ "params": null })] {
+            assert_eq!(
+                error_detail(method, params).await,
+                format!("Parameter conversion failed: missing field `{field}`")
+            );
+        }
+    }
+}

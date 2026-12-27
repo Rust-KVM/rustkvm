@@ -95,7 +95,8 @@ lib.rs                   # module roots (see below)
 │                        # api_token.rs: agent bearer token (create/revoke/getApiTokenState RPCs; only the sha256 is stored)
 ├── failsafe.rs          # Boot crash-log / env-var / .enablefailsafe trigger + RPC + broadcast event
 ├── api/                 # JSON-RPC 2.0
-│   ├── registry.rs      # RpcRegistry; transport-agnostic `JsonRpcProcessor::dispatch`; per-call counter + latency histogram
+│   ├── registry.rs      # RpcRegistry: `register_typed` / `register_no_params` and their `register_async_*` variants share one parameter
+│   │                    # parser; transport-agnostic `JsonRpcProcessor::dispatch`; per-call counter + latency histogram
 │   ├── registry_builder.rs
 │   ├── handlers/{hid,media,network,system,usb}.rs
 │   ├── events.rs        # broadcast events: usbState, keyboardLedState, failsafeMode, willReboot, networkState (videoInputState comes from video.rs)
