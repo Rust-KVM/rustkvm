@@ -102,6 +102,8 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
         let session = session.clone();
         let kb = kb.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            // Without a connection the keys belong to the page: reload, reconnect.
+            let Some((peer, _)) = session.borrow().clone() else { return };
             if ui_owns_keyboard() {
                 return;
             }
@@ -120,14 +122,10 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
             } else {
                 return;
             }
-            if let Some((peer, _)) = session.borrow().as_ref() {
-                send_keyboard(peer, &st);
-                if let Some(usage) = tapped {
-                    st.release(usage);
-                    send_keyboard(peer, &st);
-                }
-            } else if let Some(usage) = tapped {
+            send_keyboard(&peer, &st);
+            if let Some(usage) = tapped {
                 st.release(usage);
+                send_keyboard(&peer, &st);
             }
         });
         let _ = window.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref());
@@ -137,9 +135,10 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
         let session = session.clone();
         let kb = kb.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            let peer = session.borrow().as_ref().map(|(peer, _)| peer.clone());
             // A key pressed for the host is always released to it, even if
             // focus moved into the UI while it was held.
-            let local = ui_owns_keyboard();
+            let local = peer.is_none() || ui_owns_keyboard();
             let code = ev.code();
             let mut st = kb.borrow_mut();
             let held = if let Some(bit) = keymap::code_to_modifier(&code) {
@@ -159,24 +158,21 @@ pub fn attach(video: HtmlVideoElement, session: Session, mouse_mode: MouseMode) 
                 if mac
                     && code == "CapsLock"
                     && !local
-                    && let Some((peer, _)) = session.borrow().as_ref()
+                    && let Some(peer) = &peer
                 {
                     st.press(usage);
                     send_keyboard(peer, &st);
-                    st.release(usage)
-                } else {
-                    st.release(usage)
                 }
+                st.release(usage)
             } else {
                 return;
             };
-            if local && !held {
-                return;
-            }
             if !local {
                 ev.prevent_default();
             }
-            if let Some((peer, _)) = session.borrow().as_ref() {
+            if let Some(peer) = &peer
+                && (held || !local)
+            {
                 send_keyboard(peer, &st);
             }
         });
