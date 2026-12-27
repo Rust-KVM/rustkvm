@@ -49,25 +49,7 @@ impl Session {
     /// Applies a base64 JSON offer and returns the base64 JSON answer. With
     /// `wait_for_candidates` the answer carries every local ICE candidate, for
     /// signaling paths that cannot trickle them afterwards (`POST /webrtc/session`).
-    ///
-    /// A failed offer closes the connection: the caller drops the session, and a
-    /// connection that was never closed is never freed.
     pub async fn exchange_offer(
-        &self,
-        offer_str: &str,
-        wait_for_candidates: bool,
-    ) -> anyhow::Result<String> {
-        let answer = self.answer_offer(offer_str, wait_for_candidates).await;
-        if answer.is_err()
-            && let Some(peer_conn) = &self.peer_connection
-            && let Err(e) = peer_conn.close().await
-        {
-            tracing::warn!("closing session {} after a failed offer: {e}", self.id);
-        }
-        answer
-    }
-
-    async fn answer_offer(
         &self,
         offer_str: &str,
         wait_for_candidates: bool,

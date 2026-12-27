@@ -91,7 +91,7 @@ main.rs                  # CLI → failsafe → tuning → time_sync (+periodic 
                          # → virtual media restore → jiggler → mqtt → mdns → web/cloud → serve
 lib.rs                   # module roots (see below)
 ├── cli.rs               # Clap arguments
-├── config/              # OnceCell<ConfigManager>, TOML at /userdata/rustkvm/config.toml (auto-migrates legacy JSON)
+├── config/              # OnceCell<ConfigManager>, TOML at /userdata/rustkvm/config.toml (auto-migrates legacy JSON; config.toml.bak = last good copy, used when it is damaged)
 │                        # api_token.rs: agent bearer token (create/revoke/getApiTokenState RPCs; only the sha256 is stored)
 ├── failsafe.rs          # Boot crash-log / env-var / .enablefailsafe trigger + RPC + broadcast event
 ├── api/                 # JSON-RPC 2.0
@@ -325,7 +325,7 @@ ssh root@<device_ip>
 
 1. **Cross-compile only** — MUST use `-Z build-std=std,panic_abort --target aarch64-unknown-linux-gnu`. The `panic_abort` std variant is required because the release profile sets `panic = "abort"`.
 2. **No C toolchain dependency** — EDID ioctls are pure-Rust via `rustix::ioctl` (`hardware/edid.rs`). Do not reintroduce a build script without a genuinely irreducible C dep.
-3. **Config path** — `/userdata/rustkvm/config.toml`. Legacy `config.json` is auto-migrated. Default `local_auth_mode = ""` (empty → frontend setup wizard). Persisted RPC settings: `auto_update_enabled`, `include_pre_release`, `network_config.ipv4_mode` (old `ai_*` / `display_*` keys are dropped on load). The last good copy is kept as `config.toml.bak` and used when `config.toml` is damaged; a missing `config.toml` still means a fresh device. Persisted file: `serialCommandHistory.json`.
+3. **Config path** — `/userdata/rustkvm/config.toml`. Legacy `config.json` is auto-migrated. Default `local_auth_mode = ""` (empty → frontend setup wizard). Persisted RPC settings: `auto_update_enabled`, `include_pre_release`, `network_config.ipv4_mode` (old `ai_*` / `display_*` keys are dropped on load). Persisted file: `serialCommandHistory.json`.
 4. **Auth middleware** — Salvo hoops auto-call `ctrl.call_next()` on return. Do NOT add it manually.
 5. **Error bodies** — Salvo `StatusError` renders empty on 4xx/5xx. Frontend checks status codes, not body.
 6. **TLS certs** at `/tmp/rustkvm/` — not persisted across reboots.
