@@ -90,6 +90,25 @@ impl VideoConfig {
             fps: args.video_fps.max(1),
         }
     }
+
+    /// The encoder's GOP length in frames.
+    pub fn gop(&self) -> i32 {
+        match (self.gop_size, self.encoder) {
+            (Some(gop), _) if gop < 0 => self.fps as i32,
+            (Some(gop), _) => gop,
+            (None, crate::cli::VideoEncoder::H264) => H264_GOP,
+            (None, crate::cli::VideoEncoder::H265) => self.fps as i32 * H265_GOP_SECONDS,
+        }
+    }
+
+    /// This configuration with its bitrates scaled by the viewer's stream
+    /// quality factor; 1.0 leaves them as configured.
+    pub fn with_stream_quality(mut self, factor: f64) -> Self {
+        let q = factor.clamp(0.1, 1.0);
+        self.bitrate = (f64::from(self.bitrate) * q).round() as u32;
+        self.max_bitrate = (f64::from(self.max_bitrate) * q).round() as u32;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -117,12 +136,15 @@ impl AudioConfig {
     }
 }
 
-/// Seconds between periodic IDRs when no GOP is configured. A 4K IDR is
-/// several hundred KB and takes ~25 ms to send, so the frames behind it arrive
-/// late; at one IDR per second that is a visible hitch every second (measured
-/// on the T6: frame-gap p99 46 ms at 1 s, 16.6 ms at 10 s). Viewers that lose
-/// a frame ask for an IDR with a PLI, so a long GOP does not delay recovery.
-const GOP_SECONDS: i32 = 10;
+/// H.264 GOP length when none is configured, five minutes at 60 fps. A 4K IDR
+/// takes 25 to 100 ms to send, so the frames behind it arrive late: every
+/// periodic IDR is a visible hitch. Nothing waits for one: new viewers, viewers
+/// that lose a frame (PLI) and [`FrameGate`] all request their own.
+const H264_GOP: i32 = 18_000;
+
+/// The same for H.265, whose keyframes are not recognised in the bitstream: a
+/// dropped frame stays visible until the next periodic IDR.
+const H265_GOP_SECONDS: i32 = 10;
 
 /// Minimum spacing of keyframes forced by viewer requests (PLI/FIR), so one
 /// misbehaving client cannot make the encoder emit nothing but IDRs.
@@ -138,6 +160,8 @@ pub struct VideoPipeline {
     bus_watcher: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     raw_frame_waiters: Arc<RawFrameWaiters>,
     raw_frame_requested: Arc<AtomicBool>,
+    /// Asks the encoder input probe to make the next frame an IDR.
+    keyframe_wanted: Arc<AtomicBool>,
     /// When the oldest unanswered keyframe request was made; the encoder
     /// output probe logs how long it took to produce the keyframe.
     keyframe_requested_at: Arc<parking_lot::Mutex<Option<std::time::Instant>>>,
@@ -198,14 +222,17 @@ impl VideoPipeline {
 
         let queue = gst::ElementFactory::make("queue")
             .property("max-size-buffers", 2u32)
+            // The default byte limit (10 MiB) is less than one 4K NV12 frame.
+            .property("max-size-bytes", 0u32)
+            .property("max-size-time", 0u64)
             .property_from_str("leaky", "downstream")
             .build()
             .context("Failed to create queue")?;
 
         // Gates the encoder: while nobody is watching it drops raw frames so the
         // hardware encoder and its output thread sit idle. Sticky events (caps)
-        // still pass, so the encoder stays negotiated and video state, dynamic
-        // GOP and the screenshot probe keep working. Starts closed.
+        // still pass, so the encoder stays negotiated and video state and the
+        // screenshot probe keep working. Starts closed.
         let valve = gst::ElementFactory::make("valve")
             .name("encode_valve")
             .property_from_str("drop-mode", "forward-sticky-events")
@@ -220,6 +247,7 @@ impl VideoPipeline {
             .name(encoder_name)
             .property_from_str("rc-mode", config.rc_mode.as_gst_str())
             .property_from_str("level", &config.level)
+            .property("gop", config.gop())
             .property("bps", config.bitrate)
             .property("bps-max", config.max_bitrate);
 
@@ -230,10 +258,6 @@ impl VideoPipeline {
         let encoder = encoder_builder
             .build()
             .with_context(|| format!("Failed to create {}", encoder_name))?;
-
-        if let Some(gop) = config.gop_size {
-            encoder.set_property("gop", gop);
-        }
 
         let keyframe_requested_at: Arc<parking_lot::Mutex<Option<std::time::Instant>>> =
             Arc::default();
@@ -263,6 +287,30 @@ impl VideoPipeline {
                             "encoder emitted IDR after request"
                         ),
                         None => debug!(delta_flag = delta, "encoder emitted periodic IDR"),
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            },
+        );
+
+        // MPP starts a new GOP with an IDR whenever the GOP length changes, so
+        // flipping its lowest bit yields exactly one. The plugin's own
+        // force-key-unit handling switches the GOP to 1 and back: two changes,
+        // so two IDRs, plus one for every frame in between. Done here, on the
+        // streaming thread, because two flips before a frame is encoded would
+        // cancel out.
+        let keyframe_wanted = Arc::new(AtomicBool::new(false));
+        let probe_wanted = keyframe_wanted.clone();
+        encoder.static_pad("sink").context("Encoder has no sink pad")?.add_probe(
+            gst::PadProbeType::BUFFER,
+            move |pad, _info| {
+                if probe_wanted.swap(false, Ordering::AcqRel)
+                    && let Some(encoder) = pad.parent_element()
+                {
+                    let gop = encoder.property::<i32>("gop");
+                    // With a GOP of 1 every frame is an IDR already.
+                    if gop > 1 {
+                        encoder.set_property("gop", gop ^ 1);
                     }
                 }
                 gst::PadProbeReturn::Ok
@@ -350,45 +398,17 @@ impl VideoPipeline {
         );
 
         let running = Arc::new(AtomicBool::new(false));
-        let encoder_for_state = encoder.clone();
-
-        if config.gop_size.is_none() {
-            let encoder_clone = encoder;
-            let pipeline_weak = pipeline.downgrade();
-
-            tokio::spawn(async move {
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-                tokio::task::spawn_blocking(move || {
-                    if let Some(_pipeline) = pipeline_weak.upgrade()
-                        && let Some(src_pad) = encoder_clone.static_pad("sink")
-                        && let Some(caps) = src_pad.current_caps()
-                        && let Ok(info) = gst_video::VideoInfo::from_caps(&caps)
-                    {
-                        let fps = info.fps();
-                        let gop = (fps.numer() / fps.denom().max(1)).max(1) * GOP_SECONDS;
-                        encoder_clone.set_property("gop", gop);
-                        info!(
-                            "Set dynamic GOP to {} based on source {:.1}fps",
-                            gop,
-                            fps.numer() as f64 / fps.denom() as f64
-                        );
-                    }
-                })
-                .await
-                .ok();
-            });
-        }
 
         Ok(Self {
             pipeline,
             appsink,
-            encoder: encoder_for_state,
+            encoder,
             valve,
             running,
             bus_watcher: parking_lot::Mutex::new(None),
             raw_frame_waiters,
             raw_frame_requested,
+            keyframe_wanted,
             keyframe_requested_at,
             keyframe_forced_at: parking_lot::Mutex::new(None),
             capture_src: v4l2src,
@@ -1003,19 +1023,10 @@ impl PipelineManager {
         })
     }
 
-    /// Requests an IDR from the encoder.
-    ///
-    /// The request carries the current running time. An "as soon as possible"
-    /// request (no running time) only works once per pipeline: GstVideoEncoder
-    /// keeps it pending until the encoder outputs a frame flagged as a sync
-    /// point, which the MPP encoder never does, and while one is pending it
-    /// ignores every later ASAP request. Timed requests are only compared with
-    /// the last forced request, so each one goes through.
+    /// Requests an IDR from the encoder for a viewer that lost a frame.
     ///
     /// Requests are skipped while an earlier one is still waiting for its IDR
-    /// (up to a GOP), so a burst of browser PLIs costs one keyframe, and so
-    /// the encoder's never-cleared request queue grows by a few entries per
-    /// session rather than per PLI.
+    /// (up to a second), so a burst of browser PLIs costs one keyframe.
     pub fn force_keyframe(&self) {
         {
             let requested_at = self.video.keyframe_requested_at.lock();
@@ -1041,15 +1052,8 @@ impl PipelineManager {
     pub fn force_keyframe_now(&self) {
         *self.video.keyframe_forced_at.lock() = Some(std::time::Instant::now());
         self.video.keyframe_requested_at.lock().get_or_insert_with(std::time::Instant::now);
-        let mut builder = gst_video::UpstreamForceKeyUnitEvent::builder().all_headers(true);
-        if let Some(running_time) = self.video.encoder.current_running_time() {
-            builder = builder.running_time(running_time);
-        }
-        let handled = self.video.encoder.send_event(builder.build());
-        info!(handled, "keyframe requested");
-        if !handled {
-            warn!("force-keyframe event was not handled by encoder");
-        }
+        self.video.keyframe_wanted.store(true, Ordering::Release);
+        info!("keyframe requested");
     }
 
     /// Resumes encoding for a viewer (with a keyframe so it can decode at once)

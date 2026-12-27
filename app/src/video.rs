@@ -57,7 +57,8 @@ pub async fn set_audio_enabled(enabled: bool) {
 async fn sync_audio_active() {
     let wanted = is_audio_enabled() && AUDIO_SINK.read().is_some();
     if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
-        manager.set_audio_active(wanted);
+        // Opens or closes the ALSA device, which blocks.
+        tokio::task::block_in_place(|| manager.set_audio_active(wanted));
     }
 }
 
@@ -74,6 +75,10 @@ static PIPELINE_MANAGER: tokio::sync::Mutex<Option<PipelineManager>> =
 /// configured profile on the running encoder and on every rebuild, so the
 /// bitstream always matches the payload type the browser decodes it as.
 static H264_PROFILE: parking_lot::Mutex<Option<H264Profile>> = parking_lot::Mutex::new(None);
+
+/// The stream quality factor viewers chose. Like the profile, it applies to
+/// the running encoder and to every rebuild.
+static STREAM_QUALITY: parking_lot::Mutex<f64> = parking_lot::Mutex::new(1.0);
 
 static PIPELINE_CONFIG: OnceLock<(VideoConfig, Option<AudioConfig>)> = OnceLock::new();
 static SUPERVISOR_STOPPED: AtomicBool = AtomicBool::new(false);
@@ -261,6 +266,7 @@ async fn start_pipeline(
         video_config.profile = Some(profile.as_gst_str().to_owned());
     }
     let is_h264 = matches!(video_config.encoder, crate::cli::VideoEncoder::H264);
+    let video_config = video_config.with_stream_quality(stream_quality());
     let manager = PipelineManager::new(video_config, audio_config)?;
     let runtime = tokio::runtime::Handle::current();
     let mut gate = FrameGate::default();
@@ -315,17 +321,27 @@ async fn start_pipeline(
         })?;
     }
 
-    manager.start()?;
+    // Opens the capture device, which blocks.
+    tokio::task::block_in_place(|| manager.start())?;
+
+    // Locked before the viewer's state is read: one that attached during the
+    // build is seen here, a later one finds the new pipeline.
+    let mut slot = PIPELINE_MANAGER.lock().await;
+    if let Some(profile) = *H264_PROFILE.lock() {
+        manager.set_h264_profile(profile);
+    }
     // A restarted pipeline comes up paused; resume it if a viewer is attached.
     manager.set_encoding_active(VIDEO_SINK.read().is_some());
-    manager.set_audio_active(is_audio_enabled() && AUDIO_SINK.read().is_some());
-
-    *PIPELINE_MANAGER.lock().await = Some(manager);
+    let audio_wanted = is_audio_enabled() && AUDIO_SINK.read().is_some();
+    tokio::task::block_in_place(|| manager.set_audio_active(audio_wanted));
+    *slot = Some(manager);
     Ok(())
 }
 
 async fn stop_pipeline() {
-    if let Some(manager) = PIPELINE_MANAGER.lock().await.take() {
+    // Not held while stopping, which can take seconds.
+    let manager = PIPELINE_MANAGER.lock().await.take();
+    if let Some(manager) = manager {
         match tokio::time::timeout(
             std::time::Duration::from_secs(5),
             tokio::task::spawn_blocking(move || manager.stop()),
@@ -708,26 +724,30 @@ pub async fn force_new_viewer_keyframe() {
     }
 }
 
-pub async fn update_video_quality(quality: f32) -> anyhow::Result<()> {
-    if !(0.0..=1.0).contains(&quality) {
-        anyhow::bail!("Quality must be between 0.0 and 1.0");
-    }
+pub fn stream_quality() -> f64 {
+    *STREAM_QUALITY.lock()
+}
 
-    let manager = PIPELINE_MANAGER.lock().await;
-    if let Some(manager) = manager.as_ref() {
-        let base_bitrate = 20_000_000u32;
-        let base_max_bitrate = 60_000_000u32;
-        let q = quality.clamp(0.1, 2.0);
-        let new_bitrate = (base_bitrate as f32 * q) as u32;
-        let new_max_bitrate = (base_max_bitrate as f32 * q) as u32;
+/// Remembers the stream quality factor. [`apply_stream_quality`] brings the
+/// running encoder up to date with it.
+pub fn set_stream_quality(factor: f64) {
+    *STREAM_QUALITY.lock() = factor;
+}
 
-        manager.set_video_bitrate(new_bitrate, new_max_bitrate)?;
+/// Sets the running encoder to the current stream quality factor. A pipeline
+/// that is down picks the factor up when it is rebuilt.
+pub async fn apply_stream_quality() -> anyhow::Result<()> {
+    // A rebuild in progress may have read the factor before it changed.
+    let _restart = RESTART_LOCK.lock().await;
+    let Some((config, _)) = PIPELINE_CONFIG.get() else { return Ok(()) };
+    if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
+        let factor = stream_quality();
+        let config = config.clone().with_stream_quality(factor);
+        manager.set_video_bitrate(config.bitrate, config.max_bitrate)?;
         info!(
             "Updated video quality to {:.2}, bitrate: {}, max: {}",
-            quality, new_bitrate, new_max_bitrate
+            factor, config.bitrate, config.max_bitrate
         );
-    } else {
-        anyhow::bail!("Pipeline not initialized");
     }
     Ok(())
 }

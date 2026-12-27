@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicI32, Ordering};
-
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,8 +5,6 @@ use tracing::{info, warn};
 
 use crate::hardware::edid;
 use crate::hardware::usb::storage as storage_mod;
-
-static STREAM_QUALITY_FACTOR: AtomicI32 = AtomicI32::new(100);
 
 #[derive(Serialize)]
 pub struct DisplayState {
@@ -27,8 +23,7 @@ pub fn get_display_state() -> Result<DisplayState> {
 }
 
 pub fn get_stream_quality_factor() -> Result<f64> {
-    let factor = STREAM_QUALITY_FACTOR.load(Ordering::Relaxed) as f64 / 100.0;
-    Ok(factor)
+    Ok(crate::video::stream_quality())
 }
 
 #[derive(Deserialize)]
@@ -41,12 +36,9 @@ pub fn set_stream_quality_factor(params: StreamQualityParams) -> Result<Value> {
         return Err(anyhow!("Quality factor must be between 0.0 and 1.0"));
     }
 
-    let percentage = (params.factor * 100.0) as i32;
-    STREAM_QUALITY_FACTOR.store(percentage, Ordering::Relaxed);
-
-    let factor = params.factor as f32;
-    tokio::spawn(async move {
-        if let Err(e) = crate::video::update_video_quality(factor).await {
+    crate::video::set_stream_quality(params.factor);
+    tokio::spawn(async {
+        if let Err(e) = crate::video::apply_stream_quality().await {
             warn!("Failed to update video quality: {}", e);
         }
     });
