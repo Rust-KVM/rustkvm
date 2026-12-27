@@ -127,11 +127,11 @@ pub async fn handle_upload_channel(channel: Arc<RTCDataChannel>) {
 
     let last_progress = Arc::new(Mutex::new(std::time::Instant::now()));
 
-    let ch_for_msg = channel.clone();
+    let ch_for_msg = Arc::downgrade(&channel);
     let upload_id_for_msg = upload_id.clone();
     let last_for_msg = last_progress;
     channel.on_message(Box::new(move |msg: DataChannelMessage| {
-        let ch = ch_for_msg.clone();
+        let ch = ch_for_msg.upgrade();
         let upload_id = upload_id_for_msg.clone();
         let last = last_for_msg.clone();
         Box::pin(async move {
@@ -139,6 +139,7 @@ pub async fn handle_upload_channel(channel: Arc<RTCDataChannel>) {
                 warn!("failed to write upload chunk {}: {}", upload_id, e);
                 return;
             }
+            let Some(ch) = ch else { return };
 
             let mut should_send = false;
             {
@@ -249,16 +250,17 @@ pub async fn route_data_channel(channel: Arc<RTCDataChannel>, session: &Session)
 
 async fn setup_rpc_channel(channel: Arc<RTCDataChannel>, session: &Session) {
     let session_id = session.id.clone();
-    let rpc_channel = channel.clone();
+    // Weak: the channel owns this handler, so a strong ref would keep it alive.
+    let rpc_channel = Arc::downgrade(&channel);
 
-    crate::webrtc::store_rpc_channel(session_id.clone(), rpc_channel.clone());
+    crate::webrtc::store_rpc_channel(session_id.clone(), channel.clone());
 
     channel.on_message(Box::new(move |msg: DataChannelMessage| {
         let session_id = session_id.clone();
-        let rpc_channel = rpc_channel.clone();
+        let rpc_channel = rpc_channel.upgrade();
         Box::pin(async move {
             let mut session_with_rpc = Session::new(session_id);
-            session_with_rpc.rpc_channel = Some(rpc_channel);
+            session_with_rpc.rpc_channel = rpc_channel;
             handle_rpc_message(msg, &session_with_rpc).await;
         })
     }));
