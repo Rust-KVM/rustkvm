@@ -143,7 +143,8 @@ lib.rs                   # module roots (see below)
 │   ├── dispatcher.rs    # In-process routing to USB HID; `play_macro` runs keyboard macros (typeText/pressCombo/executeKeyboardMacro RPCs)
 │   └── mod.rs
 ├── mqtt/                # rumqttc client + Home Assistant integration
-│   ├── manager.rs / lifecycle.rs / commands.rs / publish.rs
+│   ├── manager.rs       # connection: the event loop task only moves packets, commands and publishing run in a worker task
+│   ├── lifecycle.rs / commands.rs / publish.rs
 │   ├── discovery.rs     # HA discovery payloads
 │   ├── device.rs / rpc.rs / tls.rs / types.rs
 ├── observability/       # Prometheus metrics + live log-level reload

@@ -1,48 +1,19 @@
 use std::sync::Arc;
 
-use anyhow::Result;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
 use tracing::{info, warn};
 
-pub(super) async fn build_tls_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>> {
+pub(super) async fn build_tls_config(insecure: bool) -> rustls::ClientConfig {
     if insecure {
-        let config = rustls::ClientConfig::builder()
+        return rustls::ClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
             .with_no_client_auth();
-        Ok(Arc::new(config))
-    } else {
-        let mut root_store = rustls::RootCertStore::empty();
-        load_native_certs(&mut root_store).await;
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        Ok(Arc::new(config))
     }
-}
-
-fn parse_pem_certs(data: &[u8]) -> Vec<rustls::pki_types::CertificateDer<'static>> {
-    use base64::Engine as _;
-    let mut certs = Vec::new();
-    let mut in_cert = false;
-    let mut b64 = String::new();
-
-    for line in data.split(|&b| b == b'\n') {
-        let line = std::str::from_utf8(line).unwrap_or("");
-        if line.starts_with("-----BEGIN CERTIFICATE-----") {
-            in_cert = true;
-            b64.clear();
-        } else if line.starts_with("-----END CERTIFICATE-----") {
-            if in_cert {
-                in_cert = false;
-                if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(&b64) {
-                    certs.push(rustls::pki_types::CertificateDer::from(der));
-                }
-            }
-        } else if in_cert {
-            b64.push_str(line.trim());
-        }
-    }
-    certs
+    let mut root_store = rustls::RootCertStore::empty();
+    load_native_certs(&mut root_store).await;
+    rustls::ClientConfig::builder().with_root_certificates(root_store).with_no_client_auth()
 }
 
 async fn load_native_certs(root_store: &mut rustls::RootCertStore) {
@@ -55,11 +26,8 @@ async fn load_native_certs(root_store: &mut rustls::RootCertStore) {
 
     for path in &cert_paths {
         if let Ok(data) = tokio::fs::read(path).await {
-            let certs = parse_pem_certs(&data);
-            let count = certs.len();
-            for cert in certs {
-                let _ = root_store.add(cert);
-            }
+            let certs = CertificateDer::pem_slice_iter(&data).flatten();
+            let (count, _) = root_store.add_parsable_certificates(certs);
             if count > 0 {
                 info!("Loaded {} CA certificates from {}", count, path);
                 return;
@@ -78,8 +46,8 @@ struct SkipServerVerification;
 impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
     fn verify_server_cert(
         &self,
-        _end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
         _server_name: &rustls::pki_types::ServerName<'_>,
         _ocsp_response: &[u8],
         _now: rustls::pki_types::UnixTime,
@@ -90,7 +58,7 @@ impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
     fn verify_tls12_signature(
         &self,
         _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _cert: &CertificateDer<'_>,
         _dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
@@ -99,7 +67,7 @@ impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
     fn verify_tls13_signature(
         &self,
         _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _cert: &CertificateDer<'_>,
         _dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         Ok(rustls::client::danger::HandshakeSignatureValid::assertion())

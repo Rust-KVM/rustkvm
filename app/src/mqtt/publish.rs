@@ -1,129 +1,72 @@
 use super::device::{
-    get_active_sessions, get_available_images, get_installed_version, get_network_state,
-    get_system_state, get_usb_state, get_video_state, get_virtual_media_mount_info,
-    is_cloud_connected, is_jiggler_enabled,
+    get_active_extension, get_active_sessions, get_available_images, get_current_atx_state,
+    get_dc_state, get_installed_version, get_network_state, get_system_state, get_usb_state,
+    get_video_state, get_virtual_media_state, is_cloud_connected, is_jiggler_enabled,
 };
 use super::manager::MqttManager;
 use super::types::{
-    AtxState, DcPowerState, MqttCloudState, MqttJigglerState, MqttNetworkState, MqttSessionsState,
-    MqttUpdateState, MqttUsbState, MqttVirtualMediaState,
+    MqttCloudState, MqttJigglerState, MqttSessionsState, MqttStatusPayload, MqttUpdateState,
+    MqttUsbState,
 };
 
 impl MqttManager {
-    pub async fn publish_extended_states(&self) {
-        self.publish_video_state().await;
-        self.publish_usb_state().await;
-        self.publish_cloud_state().await;
-        self.publish_sessions_state().await;
+    pub(super) async fn publish_online(&self, online: bool) {
+        self.publish_json(&self.topic("status"), &MqttStatusPayload { online }).await;
+    }
+
+    pub(super) async fn publish_states(&self) {
+        self.publish_online(true).await;
+        self.publish_extension_state().await;
+        self.publish_json(&self.topic("video/state"), &get_video_state().await).await;
+        let usb = MqttUsbState { state: get_usb_state() };
+        self.publish_json(&self.topic("usb/state"), &usb).await;
+        let cloud = MqttCloudState { connected: is_cloud_connected() };
+        self.publish_json(&self.topic("cloud/state"), &cloud).await;
+        let sessions = MqttSessionsState { active_sessions: get_active_sessions() };
+        self.publish_json(&self.topic("sessions/state"), &sessions).await;
         self.publish_jiggler_state().await;
-        self.publish_network_state().await;
-        self.publish_system_state().await;
+        self.publish_json(&self.topic("network/state"), &get_network_state().await).await;
+        self.publish_json(&self.topic("system/state"), &get_system_state().await).await;
         self.publish_virtual_media_state().await;
-        self.publish_update_state().await;
+        let update = MqttUpdateState { installed_version: get_installed_version() };
+        self.publish_json(&self.topic("update/state"), &update).await;
     }
 
-    pub async fn publish_video_state(&self) {
-        if !self.is_connected() {
-            return;
+    pub(super) async fn publish_extension_state(&self) {
+        match get_active_extension().await.as_str() {
+            "atx-power" => {
+                self.publish_json(&self.topic("atx/state"), &get_current_atx_state()).await;
+            }
+            "dc-power" => self.publish_json(&self.topic("dc/state"), &get_dc_state()).await,
+            _ => {}
         }
-        let state = get_video_state().await;
-        self.publish_json(&self.topic("video/state"), &state, true).await;
     }
 
-    pub async fn publish_usb_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
-        let state = MqttUsbState { state: get_usb_state() };
-        self.publish_json(&self.topic("usb/state"), &state, true).await;
-    }
-
-    pub async fn publish_cloud_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
-        let state = MqttCloudState { connected: is_cloud_connected() };
-        self.publish_json(&self.topic("cloud/state"), &state, true).await;
-    }
-
-    pub async fn publish_sessions_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
-        let state = MqttSessionsState { active_sessions: get_active_sessions().await };
-        self.publish_json(&self.topic("sessions/state"), &state, true).await;
-    }
-
-    pub async fn publish_jiggler_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
+    pub(super) async fn publish_jiggler_state(&self) {
         let state = MqttJigglerState { enabled: is_jiggler_enabled().await };
-        self.publish_json(&self.topic("jiggler/state"), &state, true).await;
+        self.publish_json(&self.topic("jiggler/state"), &state).await;
     }
 
-    pub async fn publish_network_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
-        let net = get_network_state().await;
-        let state = MqttNetworkState { ip_address: net.0, hostname: net.1 };
-        self.publish_json(&self.topic("network/state"), &state, true).await;
-    }
+    pub(super) async fn publish_virtual_media_state(&self) {
+        self.publish_json(&self.topic("virtual_media/state"), &get_virtual_media_state()).await;
 
-    pub async fn publish_system_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
-        let state = get_system_state().await;
-        self.publish_json(&self.topic("system/state"), &state, true).await;
-    }
-
-    pub async fn publish_virtual_media_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
-
-        let (mounted_image, source) = get_virtual_media_mount_info();
-        let state = MqttVirtualMediaState { mounted_image, source };
-
-        self.publish_json(&self.topic("virtual_media/state"), &state, true).await;
-
+        // The choices are part of the discovery message, so a changed list needs a new one.
         if self.enable_ha_discovery && self.enable_actions {
-            let mut vm_options = get_available_images().await;
-            if state.source == "url" {
-                vm_options.push(state.mounted_image.clone());
-            }
-
-            let mut last_options = self.last_vm_options.lock().await;
-            if *last_options != vm_options {
-                *last_options = vm_options.clone();
-                drop(last_options);
-
-                self.publish_virtual_media_options(&vm_options).await;
+            let options = virtual_media_options().await;
+            if *self.last_vm_options.lock() != options {
+                self.publish_virtual_media_options(options).await;
             }
         }
     }
+}
 
-    pub async fn publish_update_state(&self) {
-        if !self.is_connected() {
-            return;
-        }
-        let state = MqttUpdateState { installed_version: get_installed_version() };
-        self.publish_json(&self.topic("update/state"), &state, true).await;
+/// Home Assistant rejects a state that is not among the choices, so an image mounted from a
+/// URL or a browser is listed as well.
+pub(super) async fn virtual_media_options() -> Vec<String> {
+    let mut options = get_available_images().await;
+    let mounted = get_virtual_media_state().mounted_image;
+    if !options.contains(&mounted) {
+        options.push(mounted);
     }
-
-    pub async fn publish_dc_state(&self, state: &DcPowerState) {
-        if !self.is_connected() {
-            return;
-        }
-        self.publish_json(&self.topic("dc/state"), state, true).await;
-    }
-
-    pub async fn publish_atx_state(&self, state: &AtxState) {
-        if !self.is_connected() {
-            return;
-        }
-        self.publish_json(&self.topic("atx/state"), state, true).await;
-    }
+    options
 }

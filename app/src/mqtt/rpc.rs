@@ -1,36 +1,35 @@
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 
-use super::MQTT_MANAGER;
 use super::device::get_device_id;
-use super::lifecycle::{get_mqtt_config, restart_mqtt, save_mqtt_config};
-use super::tls::build_tls_config;
-use super::types::{
-    MQTT_PASSWORD_MASK, MqttConfig, MqttStatusResponse, MqttTestResult,
-    TEST_MQTT_CONNECTION_TIMEOUT,
-};
+use super::lifecycle::{get_mqtt_config, mqtt_status, restart_mqtt, save_mqtt_config};
+use super::manager::connect_options;
+use super::types::{MqttConfig, MqttStatusResponse, MqttTestResult, validate_base_topic};
 
-pub fn validate_base_topic(topic: &str) -> Result<()> {
-    if topic.contains('+') || topic.contains('#') {
-        return Err(anyhow!("base topic must not contain MQTT wildcards (+ or #)"));
-    }
-    if topic.contains(' ') {
-        return Err(anyhow!("base topic must not contain spaces"));
-    }
-    if topic.is_empty() {
-        return Err(anyhow!("base topic must not be empty"));
-    }
-    Ok(())
-}
+const PASSWORD_MASK: &str = "********";
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn rpc_get_mqtt_settings() -> Result<MqttConfig> {
-    let cfg = get_mqtt_config().await;
-    let mut masked = cfg;
-    if !masked.password.is_empty() {
-        masked.password = MQTT_PASSWORD_MASK.to_string();
+    let mut cfg = get_mqtt_config().await;
+    if !cfg.password.is_empty() {
+        cfg.password = PASSWORD_MASK.to_string();
     }
-    Ok(masked)
+    Ok(cfg)
+}
+
+/// Replaces the mask with the stored password. Only for the broker it was entered for:
+/// otherwise a client that may change settings could read the password by pointing the
+/// device at a broker of its own.
+fn unmask_password(settings: &mut MqttConfig, stored: &MqttConfig) -> Result<()> {
+    if settings.password != PASSWORD_MASK {
+        return Ok(());
+    }
+    if settings.broker != stored.broker && !stored.password.is_empty() {
+        bail!("the broker address changed, enter the password again");
+    }
+    settings.password = stored.password.clone();
+    Ok(())
 }
 
 pub async fn rpc_set_mqtt_settings(mut settings: MqttConfig) -> Result<()> {
@@ -45,92 +44,42 @@ pub async fn rpc_set_mqtt_settings(mut settings: MqttConfig) -> Result<()> {
     }
     validate_base_topic(&settings.base_topic)?;
 
-    if settings.password == MQTT_PASSWORD_MASK {
-        let current = get_mqtt_config().await;
-        settings.password = current.password;
-    }
-
-    let old_config = get_mqtt_config().await;
-    let old_enabled = old_config.enabled;
-    let old_ha_discovery = old_config.enable_ha_discovery;
-
-    if let Some(guard) = MQTT_MANAGER.get() {
-        let mgr = guard.lock().await;
-        if let Some(mgr) = mgr.as_ref() {
-            if old_enabled && !settings.enabled {
-                mgr.cleanup_all_topics().await;
-            } else if old_ha_discovery && !settings.enable_ha_discovery {
-                mgr.remove_all_discovery().await;
-            }
-        }
-    }
-
+    let old = get_mqtt_config().await;
+    unmask_password(&mut settings, &old)?;
     save_mqtt_config(&settings).await?;
 
-    restart_mqtt(&settings).await?;
-
-    Ok(())
+    // Retained messages that the new client will not overwrite would stay on the broker.
+    let clear_topics = !settings.enabled
+        || old.broker != settings.broker
+        || old.base_topic != settings.base_topic
+        || (old.enable_ha_discovery && !settings.enable_ha_discovery);
+    restart_mqtt(&settings, clear_topics).await
 }
 
 pub async fn rpc_get_mqtt_status() -> MqttStatusResponse {
-    let guard = match MQTT_MANAGER.get() {
-        Some(g) => g.lock().await,
-        None => {
-            return MqttStatusResponse { connected: false, error: None };
-        }
-    };
+    mqtt_status().await
+}
 
-    match guard.as_ref() {
-        Some(mgr) => MqttStatusResponse {
-            connected: mgr.is_connected(),
-            error: Some(mgr.last_error().await).filter(|e| !e.is_empty()),
-        },
-        None => MqttStatusResponse { connected: false, error: None },
+/// Connects to the broker and logs in, without publishing anything.
+async fn try_connect(mut settings: MqttConfig) -> Result<()> {
+    if settings.broker.is_empty() {
+        bail!("broker address is required");
     }
+    unmask_password(&mut settings, &get_mqtt_config().await)?;
+
+    let client_id = format!("rustkvm-{}-test", get_device_id());
+    let options = connect_options(&settings, client_id).await;
+    let (_client, mut eventloop) = rumqttc::AsyncClient::new(options, 1);
+    // The first event is the broker accepting the login; anything else is an error.
+    tokio::time::timeout(TEST_TIMEOUT, eventloop.poll())
+        .await
+        .map_err(|_| anyhow!("connection timed out"))??;
+    Ok(())
 }
 
 pub async fn rpc_test_mqtt_connection(settings: MqttConfig) -> Result<MqttTestResult> {
-    if settings.broker.is_empty() {
-        return Ok(MqttTestResult {
-            success: false,
-            error: Some("broker address is required".to_string()),
-        });
-    }
-
-    let mut test_settings = settings;
-    if test_settings.password == MQTT_PASSWORD_MASK {
-        let current = get_mqtt_config().await;
-        test_settings.password = current.password;
-    }
-
-    let port = if test_settings.port == 0 { 1883 } else { test_settings.port };
-    let client_id = format!("rustkvm-{}-test", get_device_id());
-    let test_timeout = Duration::from_secs(TEST_MQTT_CONNECTION_TIMEOUT);
-
-    let mut mqtt_options = rumqttc::MqttOptions::new(&client_id, &test_settings.broker, port);
-    mqtt_options.set_clean_session(true);
-    mqtt_options.set_keep_alive(Duration::from_secs(10));
-
-    if !test_settings.username.is_empty() {
-        mqtt_options.set_credentials(&test_settings.username, &test_settings.password);
-    }
-
-    if test_settings.use_tls {
-        let _tls_config = build_tls_config(test_settings.tls_insecure).await?;
-    }
-
-    let (client, _eventloop) = rumqttc::AsyncClient::new(mqtt_options, 10);
-
-    match tokio::time::timeout(test_timeout, async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let _ = client.publish("rustkvm/test", rumqttc::QoS::AtLeastOnce, false, b"test").await;
-        client.disconnect().await.ok();
+    Ok(match try_connect(settings).await {
+        Ok(()) => MqttTestResult { success: true, error: None },
+        Err(e) => MqttTestResult { success: false, error: Some(e.to_string()) },
     })
-    .await
-    {
-        Ok(()) => Ok(MqttTestResult { success: true, error: None }),
-        Err(_) => {
-            Ok(MqttTestResult { success: false, error: Some("connection timed out".to_string()) })
-        }
-    }
 }

@@ -2,10 +2,10 @@ use serde::Serialize;
 use tracing::info;
 
 use super::device::{
-    get_active_extension, get_available_images, get_dc_state, get_network_config_url,
-    get_sw_version_string,
+    get_active_extension, get_dc_state, get_network_config_url, get_sw_version_string,
 };
 use super::manager::MqttManager;
+use super::publish::virtual_media_options;
 
 /// One Home Assistant entity. `state` and `command` are topics below the device's base
 /// topic; an empty field is left out of the discovery message.
@@ -467,7 +467,7 @@ impl MqttManager {
             options: is("select").then_some(options),
             release_url: entity.release_url,
         };
-        self.publish_json(&self.discovery_topic(entity), &payload, true).await;
+        self.publish_json(&self.discovery_topic(entity), &payload).await;
     }
 
     async fn publish_control(&self, control: &Control, device: &HaDevice, options: &[String]) {
@@ -484,9 +484,8 @@ impl MqttManager {
         }
     }
 
-    /// An empty retained message deletes the entity from Home Assistant.
     async fn remove_entity(&self, entity: &Entity) {
-        self.publish_string(&self.discovery_topic(entity), true, "").await;
+        self.clear_topic(&self.discovery_topic(entity)).await;
     }
 
     async fn remove_control(&self, control: &Control) {
@@ -513,7 +512,7 @@ impl MqttManager {
         self.remove_control(&DC_RESTORE).await;
     }
 
-    pub async fn remove_all_discovery(&self) {
+    async fn remove_all_discovery(&self) {
         for entity in STATUS {
             self.remove_entity(entity).await;
         }
@@ -527,7 +526,7 @@ impl MqttManager {
         info!("removed all HA discovery entries");
     }
 
-    pub async fn cleanup_all_topics(&self) {
+    pub(super) async fn clear_all_topics(&self) {
         self.remove_all_discovery().await;
 
         for topic in [
@@ -544,19 +543,21 @@ impl MqttManager {
             "atx/state",
             "dc/state",
         ] {
-            self.publish_string(&self.topic(topic), true, "").await;
+            self.clear_topic(&self.topic(topic)).await;
         }
 
         info!("cleaned up all MQTT topics and discovery entries");
     }
 
-    pub async fn publish_ha_discovery(&self) {
+    pub(super) async fn publish_ha_discovery(&self) {
         let device = self.ha_device();
 
         for entity in STATUS {
             self.publish_entity(entity, &device, &[]).await;
         }
-        self.publish_control(&VIRTUAL_MEDIA, &device, &get_available_images().await).await;
+        let images = virtual_media_options().await;
+        self.publish_control(&VIRTUAL_MEDIA, &device, &images).await;
+        *self.last_vm_options.lock() = images;
         self.publish_control(&JIGGLER, &device, &[]).await;
         self.publish_control(&REBOOT, &device, &[]).await;
         self.publish_entity(&FIRMWARE, &device, &[]).await;
@@ -594,8 +595,8 @@ impl MqttManager {
         info!(%extension, "published Home Assistant discovery configs");
     }
 
-    /// The image list is part of the discovery message, so a changed list needs a new one.
-    pub(super) async fn publish_virtual_media_options(&self, options: &[String]) {
-        self.publish_entity(&VIRTUAL_MEDIA.active, &self.ha_device(), options).await;
+    pub(super) async fn publish_virtual_media_options(&self, options: Vec<String>) {
+        self.publish_entity(&VIRTUAL_MEDIA.active, &self.ha_device(), &options).await;
+        *self.last_vm_options.lock() = options;
     }
 }

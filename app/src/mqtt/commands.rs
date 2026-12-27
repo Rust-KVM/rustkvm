@@ -1,201 +1,105 @@
 use std::time::Duration;
 
-use tracing::{debug, error, info, warn};
+use anyhow::{Result, bail};
+use rumqttc::QoS;
+use tracing::{error, info, warn};
 
 use super::device::{
-    is_virtual_media_mounted, mount_with_storage, press_atx_power_button, press_atx_reset_button,
-    reboot_device, set_dc_power_state, set_dc_restore_state, set_jiggler_state, unmount_image,
+    NO_MEDIA, is_virtual_media_mounted, mount_with_storage, press_atx_power_button,
+    press_atx_reset_button, reboot_device, set_dc_power_state, set_dc_restore_state,
+    set_jiggler_state, unmount_image,
 };
 use super::manager::MqttManager;
 
+/// Commands arrive on `<base topic>/<command>/set`.
+const COMMANDS: [&str; 8] = [
+    "dc_power",
+    "dc_restore",
+    "atx_power_short",
+    "atx_power_long",
+    "atx_reset",
+    "jiggler",
+    "reboot",
+    "virtual_media",
+];
+
 impl MqttManager {
     pub(super) async fn subscribe_commands(&self) {
-        for command in [
-            "dc_power/set",
-            "dc_restore/set",
-            "atx_power_short/set",
-            "atx_power_long/set",
-            "atx_reset/set",
-            "jiggler/set",
-            "reboot/set",
-            "virtual_media/set",
-        ] {
-            let topic = self.topic(command);
-            if let Err(e) = self.client.subscribe(&topic, rumqttc::QoS::AtLeastOnce).await {
+        for command in COMMANDS {
+            let topic = self.topic(&format!("{command}/set"));
+            if let Err(e) = self.client.subscribe(&topic, QoS::AtLeastOnce).await {
                 error!("Failed to subscribe to topic {}: {}", topic, e);
             }
         }
-
         info!("subscribed to command topics");
     }
 
-    #[tracing::instrument(skip(self, payload), fields(topic))]
     pub(super) async fn handle_command(&self, topic: &str, payload: &str) {
-        let payload = payload.trim();
-        let base = self.base_topic.as_str();
-
-        let cmd = topic.strip_prefix(base).and_then(|s| s.strip_prefix('/')).unwrap_or(topic);
-
-        match cmd {
-            "dc_power/set" => self.handle_dc_power_command(payload).await,
-            "dc_restore/set" => self.handle_dc_restore_command(payload).await,
-            "atx_power_short/set" => self.handle_atx_power_short_command().await,
-            "atx_power_long/set" => self.handle_atx_power_long_command().await,
-            "atx_reset/set" => self.handle_atx_reset_command().await,
-            "jiggler/set" => self.handle_jiggler_command(payload).await,
-            "reboot/set" => self.handle_reboot_command().await,
-            "virtual_media/set" => self.handle_virtual_media_command(payload).await,
-            _ => {
-                debug!("Unknown MQTT command topic: {}", topic);
-            }
-        }
-    }
-
-    async fn handle_dc_power_command(&self, payload: &str) {
-        if !self.actions_allowed() {
-            warn!("DC power command rejected: actions are disabled");
+        let command = topic
+            .strip_prefix(self.base_topic.as_str())
+            .and_then(|path| path.strip_prefix('/'))
+            .and_then(|path| path.strip_suffix("/set"))
+            .unwrap_or(topic);
+        if !self.enable_actions {
+            warn!(command, "MQTT command rejected: actions are disabled");
             return;
         }
-        info!(payload, "received DC power command");
+        info!(command, payload, "received MQTT command");
+        if let Err(e) = run_command(command, payload).await {
+            error!(command, payload, "MQTT command failed: {e:#}");
+        }
 
-        match payload.to_uppercase().as_str() {
-            "ON" => {
-                if let Err(e) = set_dc_power_state(true).await {
-                    error!("failed to set DC power on: {}", e);
-                }
-            }
-            "OFF" => {
-                if let Err(e) = set_dc_power_state(false).await {
-                    error!("failed to set DC power off: {}", e);
-                }
-            }
-            _ => {
-                warn!(payload, "unknown DC power command");
-            }
+        // Home Assistant shows the old value until the new state arrives.
+        match command {
+            "jiggler" => self.publish_jiggler_state().await,
+            "virtual_media" => self.publish_virtual_media_state().await,
+            _ => self.publish_extension_state().await,
         }
     }
+}
 
-    async fn handle_dc_restore_command(&self, payload: &str) {
-        if !self.actions_allowed() {
-            warn!("DC restore command rejected: actions are disabled");
-            return;
+async fn run_command(command: &str, payload: &str) -> Result<()> {
+    match command {
+        "dc_power" => set_dc_power_state(on_off(payload)?).await,
+        "dc_restore" => {
+            let state = match payload.to_lowercase().as_str() {
+                "off" => 0,
+                "on" => 1,
+                "last_state" => 2,
+                _ => bail!("expected off, on or last_state"),
+            };
+            set_dc_restore_state(state).await
         }
-        info!(payload, "received DC restore command");
-
-        let state = match payload.to_lowercase().as_str() {
-            "off" => 0,
-            "on" => 1,
-            "last_state" => 2,
-            _ => {
-                warn!(payload, "unknown DC restore command");
-                return;
-            }
-        };
-
-        if let Err(e) = set_dc_restore_state(state).await {
-            error!("failed to set DC restore state: {}", e);
+        "atx_power_short" => press_atx_power_button(Duration::from_millis(200)).await,
+        "atx_power_long" => press_atx_power_button(Duration::from_secs(5)).await,
+        "atx_reset" => press_atx_reset_button(Duration::from_millis(500)).await,
+        "jiggler" => set_jiggler_state(on_off(payload)?).await,
+        "reboot" => {
+            reboot_device();
+            Ok(())
         }
+        "virtual_media" => select_virtual_media(payload).await,
+        _ => bail!("unknown command"),
     }
+}
 
-    async fn handle_atx_power_short_command(&self) {
-        if !self.actions_allowed() {
-            warn!("ATX power short command rejected: actions are disabled");
-            return;
-        }
-        info!("received ATX power short press command");
-        if let Err(e) = press_atx_power_button(Duration::from_millis(200)).await {
-            error!("failed to press ATX power button (short): {}", e);
-        }
+fn on_off(payload: &str) -> Result<bool> {
+    match payload.to_uppercase().as_str() {
+        "ON" => Ok(true),
+        "OFF" => Ok(false),
+        _ => bail!("expected ON or OFF"),
     }
+}
 
-    async fn handle_atx_power_long_command(&self) {
-        if !self.actions_allowed() {
-            warn!("ATX power long command rejected: actions are disabled");
-            return;
-        }
-        info!("received ATX power long press command");
-        if let Err(e) = press_atx_power_button(Duration::from_secs(5)).await {
-            error!("failed to press ATX power button (long): {}", e);
-        }
+async fn select_virtual_media(name: &str) -> Result<()> {
+    if name.contains("..") || name.contains('/') || name.contains('\\') {
+        bail!("invalid filename");
     }
-
-    async fn handle_atx_reset_command(&self) {
-        if !self.actions_allowed() {
-            warn!("ATX reset command rejected: actions are disabled");
-            return;
-        }
-        info!("received ATX reset command");
-        if let Err(e) = press_atx_reset_button(Duration::from_millis(500)).await {
-            error!("failed to press ATX reset button: {}", e);
-        }
+    if name == NO_MEDIA || is_virtual_media_mounted() {
+        unmount_image().await?;
     }
-
-    async fn handle_jiggler_command(&self, payload: &str) {
-        if !self.actions_allowed() {
-            warn!("jiggler command rejected: actions are disabled");
-            return;
-        }
-        info!(payload, "received jiggler command");
-
-        match payload.to_uppercase().as_str() {
-            "ON" => {
-                if let Err(e) = set_jiggler_state(true) {
-                    error!("failed to enable jiggler: {}", e);
-                }
-            }
-            "OFF" => {
-                if let Err(e) = set_jiggler_state(false) {
-                    error!("failed to disable jiggler: {}", e);
-                }
-            }
-            _ => {
-                warn!(payload, "unknown jiggler command");
-            }
-        }
-
-        self.publish_jiggler_state().await;
+    if name != NO_MEDIA {
+        mount_with_storage(name).await?;
     }
-
-    async fn handle_reboot_command(&self) {
-        if !self.actions_allowed() {
-            warn!("reboot command rejected: actions are disabled");
-            return;
-        }
-        info!("received reboot command via MQTT");
-        if let Err(e) = reboot_device() {
-            error!("failed to reboot: {}", e);
-        }
-    }
-
-    async fn handle_virtual_media_command(&self, payload: &str) {
-        if !self.actions_allowed() {
-            warn!("virtual media command rejected: actions are disabled");
-            return;
-        }
-        info!(payload, "received virtual media command");
-
-        if payload == "-- no media --" {
-            if let Err(e) = unmount_image() {
-                error!("failed to unmount image: {}", e);
-            }
-        } else {
-            if payload.contains("..") || payload.contains('/') || payload.contains('\\') {
-                warn!(payload, "rejected invalid filename");
-                return;
-            }
-
-            if is_virtual_media_mounted()
-                && let Err(e) = unmount_image()
-            {
-                error!("failed to unmount current image before mounting new one: {}", e);
-                return;
-            }
-
-            if let Err(e) = mount_with_storage(payload) {
-                error!("failed to mount image: {}", e);
-            }
-        }
-
-        self.publish_virtual_media_state().await;
-    }
+    Ok(())
 }
