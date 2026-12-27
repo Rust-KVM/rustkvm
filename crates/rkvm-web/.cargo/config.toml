@@ -1,0 +1,5 @@
+# Leptos then generates one type-erased version of a component instead of one per
+# combination of children. Measured on this app: the release WASM is 16% smaller.
+# RUSTFLAGS in the environment replaces this list, so web.yml repeats the flag.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "erase_components"]
