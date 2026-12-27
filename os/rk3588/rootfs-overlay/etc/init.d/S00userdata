@@ -17,9 +17,13 @@ MNT=/userdata
 
 log() { echo "userdata: $*" >/dev/kmsg; }
 
+# A microSD card and the eMMC can both carry a RustKVM image: take the partition
+# on the disk the rootfs was booted from, and any other disk only without one.
 find_part() {
-	for f in /sys/class/block/*/uevent; do
-		if grep -qx PARTNAME=userdata "$f"; then
+	root=$(awk '$5 == "/" { dev = $3 } END { print dev }' /proc/self/mountinfo)
+	disk=$(readlink -f "/sys/dev/block/$root/..")
+	for f in "$disk"/*/uevent /sys/class/block/*/uevent; do
+		if grep -qsx PARTNAME=userdata "$f"; then
 			echo "/dev/$(basename "$(dirname "$f")")"
 			return 0
 		fi
@@ -53,7 +57,14 @@ start() {
 		return 0
 	}
 	mkdir -p $MNT
+	# -p stops at damage it wants a person to look at, and nobody can: without
+	# /userdata there is no web UI with the owner's settings and no SSH.
 	fsck.ext4 -p "$dev" >/dev/null 2>&1
+	if [ $? -ge 4 ]; then
+		log "$dev is damaged, repairing"
+		fsck.ext4 -y "$dev" >/dev/null 2>&1
+		log "repair of $dev ended with status $?"
+	fi
 	mount -t ext4 -o noatime "$dev" $MNT || {
 		log "cannot mount $dev on $MNT"
 		return 1
