@@ -26,6 +26,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "Window",
     "Document",
+    "DomRect",
     "Element",
     "HtmlVideoElement",
     "HtmlMediaElement",
