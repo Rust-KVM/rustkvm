@@ -73,8 +73,8 @@ async fn logins_are_separate_expire_and_survive_a_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sessions.json");
     let sessions = LoginSessions::load(&path);
-    let phone = sessions.create(1_000).await.expect("create");
-    let laptop = sessions.create(1_000).await.expect("create");
+    let phone = sessions.create(1_000).await;
+    let laptop = sessions.create(1_000).await;
 
     let stored = std::fs::read_to_string(&path).expect("read back");
     assert!(!stored.contains(&phone), "the token itself must not be on disk");
@@ -98,10 +98,10 @@ async fn logins_are_separate_expire_and_survive_a_restart() {
 async fn number_of_logins_is_bounded() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sessions = LoginSessions::load(dir.path().join("sessions.json"));
-    let first = sessions.create(0).await.expect("create");
+    let first = sessions.create(0).await;
     let mut last = String::new();
     for now in 1..=32 {
-        last = sessions.create(now).await.expect("create");
+        last = sessions.create(now).await;
     }
     assert!(sessions.find(&first, 40).await.is_none());
     assert!(sessions.find(&last, 40).await.is_some());
@@ -163,6 +163,9 @@ async fn reset_settings_keeps_access_and_network() {
             c.hashed_password = Some("hash".to_string());
             c.local_loopback_only = true;
             c.network_config.ipv4_mode = "static".to_string();
+            c.tls_mode = "self-signed".to_string();
+            c.cloud_token = Some("cloud".to_string());
+            c.google_identity = Some("aud:owner".to_string());
             c.jiggler_enabled = true;
         })
         .await
@@ -175,6 +178,9 @@ async fn reset_settings_keeps_access_and_network() {
     assert_eq!(after.hashed_password.as_deref(), Some("hash"));
     assert_eq!(after.network_config.ipv4_mode, "static");
     assert!(after.local_loopback_only);
+    assert_eq!(after.tls_mode, "self-signed");
+    assert_eq!(after.cloud_token.as_deref(), Some("cloud"));
+    assert_eq!(after.google_identity.as_deref(), Some("aud:owner"));
     assert!(config.validate_api_token(&token).await);
 
     config.factory_reset().await.expect("factory reset");
@@ -219,5 +225,45 @@ fn cloud_offer_must_carry_the_google_identity() {
         offer[name] = "token".into();
         let request: WebRTCSessionRequest = serde_json::from_value(offer).expect("offer");
         assert_eq!(request.oidc_google, "token");
+    }
+}
+
+#[tokio::test]
+async fn logins_work_when_they_cannot_be_saved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sessions.json");
+    let sessions = LoginSessions::load(&path);
+    let old = sessions.create(1_000).await;
+
+    // Stands in for a full partition: the temp file cannot be opened.
+    std::fs::create_dir(path.with_extension("tmp")).expect("block writes");
+    let new = sessions.create(1_000).await;
+    assert!(sessions.find(&new, 1_001).await.is_some());
+
+    sessions.clear().await.expect("clear");
+    assert!(sessions.find(&new, 1_001).await.is_none());
+    assert!(LoginSessions::load(&path).find(&old, 1_001).await.is_none());
+}
+
+/// A handler is dropped when its browser disconnects, at whatever await it is.
+#[tokio::test]
+async fn an_abandoned_save_leaves_file_and_memory_equal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = manager(&dir);
+    for polls in 1..12 {
+        let before = config.get().await.jiggler_enabled;
+        let mut update = Box::pin(config.update(|c| c.jiggler_enabled = !before));
+        for _ in 0..polls {
+            if futures_util::poll!(&mut update).is_ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(update);
+        // Rejected, so it writes nothing, but it waits for a running save.
+        config.update(|c| c.tls_mode = "bad".to_string()).await.expect_err("rejected");
+        let saved = manager(&dir);
+        saved.load().await.expect("load");
+        assert_eq!(saved.get().await.jiggler_enabled, config.get().await.jiggler_enabled);
     }
 }

@@ -15,7 +15,7 @@ pub struct ConfigManager {
     persistence: ConfigPersistence,
     /// Held for a whole read-change-save cycle: two saves at once would write
     /// the same temp file.
-    writer: Mutex<()>,
+    writer: Arc<Mutex<()>>,
 }
 
 impl ConfigManager {
@@ -27,7 +27,7 @@ impl ConfigManager {
         Self {
             config: Arc::new(RwLock::new(Config::default())),
             persistence,
-            writer: Mutex::new(()),
+            writer: Arc::new(Mutex::new(())),
         }
     }
 
@@ -57,7 +57,7 @@ impl ConfigManager {
     where
         F: FnOnce(&mut Config),
     {
-        let _writer = self.writer.lock().await;
+        let writer = self.writer.clone().lock_owned().await;
         let mut next = self.get().await;
         updater(&mut next);
 
@@ -66,9 +66,16 @@ impl ConfigManager {
             bail!("Configuration validation failed: {:?}", errors);
         }
 
-        self.persistence.save(&next).await?;
-        *self.config.write().await = next;
-        Ok(())
+        // In a task of its own: a browser that disconnects drops its request at
+        // any await, and the file must not change without the running config.
+        let (config, persistence) = (self.config.clone(), self.persistence.clone());
+        tokio::spawn(async move {
+            let _writer = writer;
+            persistence.save(&next).await?;
+            *config.write().await = next;
+            Ok(())
+        })
+        .await?
     }
 
     /// Goes from auth mode `from` to `to` with the given password hash, in one
@@ -92,8 +99,9 @@ impl ConfigManager {
         Ok(switched)
     }
 
-    /// Defaults for everything except what decides who can reach the device:
-    /// the password, the API token and the network settings.
+    /// Defaults for everything except what decides who can reach the device
+    /// and how: the password, the API token, HTTPS, the cloud registration and
+    /// the network settings.
     pub async fn reset_settings(&self) -> Result<()> {
         self.update(|config| {
             let old = std::mem::take(config);
@@ -102,6 +110,11 @@ impl ConfigManager {
             config.hashed_password = old.hashed_password;
             config.api_token_sha256 = old.api_token_sha256;
             config.api_token_created_at = old.api_token_created_at;
+            config.tls_mode = old.tls_mode;
+            config.cloud_url = old.cloud_url;
+            config.cloud_app_url = old.cloud_app_url;
+            config.cloud_token = old.cloud_token;
+            config.google_identity = old.google_identity;
             config.local_loopback_only = old.local_loopback_only;
             config.network_config = old.network_config;
         })

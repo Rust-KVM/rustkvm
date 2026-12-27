@@ -46,25 +46,21 @@ pub(super) async fn handle_device_setup(
         .await
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
 
-    let hashed_password = match setup_req.local_auth_mode.as_str() {
+    let (mode, hashed_password) = match setup_req.local_auth_mode.as_str() {
         "password" => {
             let password = setup_req.password.unwrap_or_default();
-            Some(super::auth::hash_new_password(&password).await?)
+            ("password", Some(super::auth::hash_new_password(&password).await?))
         }
-        "noPassword" => None,
+        "noPassword" => ("noPassword", None),
         _ => return Err(StatusError::bad_request().brief("Invalid localAuthMode")),
     };
     let with_password = hashed_password.is_some();
 
-    if !config_manager
-        .switch_auth_mode("", &setup_req.local_auth_mode, hashed_password)
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save config"))?
-    {
+    if !super::auth::switch_auth_mode("", mode, hashed_password).await? {
         return Err(already_set_up());
     }
     if with_password {
-        super::auth::restart_logins(res).await?;
+        super::auth::start_login(res).await;
     }
 
     Ok(Json(ApiResponse { message: "Device setup completed successfully".to_string() }))

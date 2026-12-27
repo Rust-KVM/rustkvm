@@ -48,11 +48,13 @@ impl LoginSessions {
         Self { path, sessions: Mutex::new(sessions) }
     }
 
-    /// Starts a login and returns the token for the cookie.
-    pub async fn create(&self, now: i64) -> Result<String> {
+    /// Starts a login and returns the token for the cookie. A login that
+    /// cannot be saved still works until the app restarts: a full or read-only
+    /// data partition must not lock people out.
+    pub async fn create(&self, now: i64) -> String {
         let token = Uuid::new_v4().to_string();
         let id = hash_token(&token);
-        self.change(|sessions| {
+        let saved = self.change(|sessions| {
             sessions.retain(|_, expires| *expires > now);
             while sessions.len() >= MAX_SESSIONS {
                 let Some(oldest) =
@@ -63,9 +65,11 @@ impl LoginSessions {
                 sessions.remove(&oldest);
             }
             sessions.insert(id, now + SESSION_SECS);
-        })
-        .await?;
-        Ok(token)
+        });
+        if let Err(e) = saved.await {
+            warn!("this login ends when the app restarts: {e:#}");
+        }
+        token
     }
 
     /// The id of the live login that `token` belongs to.
@@ -89,11 +93,19 @@ impl LoginSessions {
         self.change(HashMap::clear).await
     }
 
-    /// Ends logins in memory even when the file cannot be written.
+    /// Changes the logins in memory in any case. When the file cannot be
+    /// written it is removed, or logins that ended would be back after a restart.
     async fn change(&self, f: impl FnOnce(&mut HashMap<String, i64>)) -> Result<()> {
         let mut sessions = self.sessions.lock().await;
         f(&mut sessions);
-        write_atomic_secret(&self.path, &serde_json::to_vec(&*sessions)?).await
+        let Err(e) = write_atomic_secret(&self.path, &serde_json::to_vec(&*sessions)?).await else {
+            return Ok(());
+        };
+        warn!("logins are kept in memory only: {e:#}");
+        match tokio::fs::remove_file(&self.path).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 }
 

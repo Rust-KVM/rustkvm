@@ -516,8 +516,8 @@ pub fn Settings(
 
     let reset_config = move |_| {
         if confirm(tr(
-            "要把所有设置恢复为默认值吗？密码、网络和上传的镜像会保留。",
-            "Reset all settings to their defaults? Password, network and uploaded images stay.",
+            "要把所有设置恢复为默认值吗？密码、API 令牌、网络、HTTPS、云服务和上传的镜像会保留。",
+            "Reset all settings to their defaults? Password, API token, network, HTTPS, cloud and uploaded images stay.",
         )) {
             fire(rpc, "resetConfig", Value::Null);
         }

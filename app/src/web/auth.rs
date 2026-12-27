@@ -65,22 +65,35 @@ pub(super) async fn hash_new_password(password: &str) -> Result<String, StatusEr
         .map_err(|_| StatusError::internal_server_error().brief("Failed to hash password"))
 }
 
-/// Ends every login and starts a new one for this browser. Its own live session
-/// ends too and comes back with the new cookie, so give the page a second to
-/// say so.
-pub(super) async fn restart_logins(res: &mut Response) -> Result<(), StatusError> {
-    LOGIN_SESSIONS.clear().await.map_err(save_failed)?;
-    tokio::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        close_ended_sessions().await;
+/// `ConfigManager::switch_auth_mode`, and ends every login from before the
+/// switch. In a task of its own: closing the page right after changing the
+/// password must not leave the old logins alive.
+pub(super) async fn switch_auth_mode(
+    from: &'static str,
+    to: &'static str,
+    hashed_password: Option<String>,
+) -> Result<bool, StatusError> {
+    let switch = tokio::spawn(async move {
+        if !get_config_manager().switch_auth_mode(from, to, hashed_password).await? {
+            return Ok(false);
+        }
+        let cleared = LOGIN_SESSIONS.clear().await;
+        if to == "password" {
+            // The live session of this browser ends too and comes back with
+            // the new cookie, so give the page a second to say so.
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                close_ended_sessions().await;
+            });
+        }
+        cleared.map(|()| true)
     });
-    start_login(res).await
+    switch.await.map_err(|e| save_failed(e.into()))?.map_err(save_failed)
 }
 
-async fn start_login(res: &mut Response) -> Result<(), StatusError> {
-    let token = LOGIN_SESSIONS.create(chrono::Utc::now().timestamp()).await.map_err(save_failed)?;
+pub(super) async fn start_login(res: &mut Response) {
+    let token = LOGIN_SESSIONS.create(chrono::Utc::now().timestamp()).await;
     set_auth_cookie(res, &token, time::Duration::days(SESSION_DAYS));
-    Ok(())
 }
 
 #[endpoint]
@@ -98,7 +111,7 @@ pub(super) async fn handle_login_local(
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
 
     check_password(req, res, &login_req.password).await?;
-    start_login(res).await?;
+    start_login(res).await;
 
     Ok(Json(ApiResponse { message: "Login successful".to_string() }))
 }
@@ -135,14 +148,10 @@ pub(super) async fn create_password_local(
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
     let hash = hash_new_password(&password_req.password).await?;
 
-    if !config_manager
-        .switch_auth_mode("noPassword", "password", Some(hash))
-        .await
-        .map_err(save_failed)?
-    {
+    if !switch_auth_mode("noPassword", "password", Some(hash)).await? {
         return Err(not_open());
     }
-    restart_logins(res).await?;
+    start_login(res).await;
 
     Ok(Json(ApiResponse { message: "Password set successfully".to_string() }))
 }
@@ -166,14 +175,10 @@ pub(super) async fn modify_password_local(
     check_password(req, res, &change_req.old_password).await?;
     let hash = hash_new_password(&change_req.new_password).await?;
 
-    if !config_manager
-        .switch_auth_mode("password", "password", Some(hash))
-        .await
-        .map_err(save_failed)?
-    {
+    if !switch_auth_mode("password", "password", Some(hash)).await? {
         return Err(not_enabled());
     }
-    restart_logins(res).await?;
+    start_login(res).await;
 
     Ok(Json(ApiResponse { message: "Password updated successfully".to_string() }))
 }
@@ -196,14 +201,9 @@ pub(super) async fn disable_local_password(
 
     check_password(req, res, &login_req.password).await?;
 
-    if !config_manager
-        .switch_auth_mode("password", "noPassword", None)
-        .await
-        .map_err(save_failed)?
-    {
+    if !switch_auth_mode("password", "noPassword", None).await? {
         return Err(not_enabled());
     }
-    LOGIN_SESSIONS.clear().await.map_err(save_failed)?;
     set_auth_cookie(res, "", time::Duration::seconds(-1));
 
     Ok(Json(ApiResponse { message: "Password disabled successfully".to_string() }))
