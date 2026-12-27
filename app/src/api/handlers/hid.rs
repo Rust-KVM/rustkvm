@@ -365,6 +365,14 @@ pub struct PointerParams {
     pub double: bool,
 }
 
+/// The position of a video pixel on a `size`-pixel axis, as a fraction of
+/// that axis. It is the middle of the pixel: hosts round positions down, so
+/// its edge would land on the pixel before it more often than not.
+pub fn pixel_fraction(pixel: f64, size: u32) -> f64 {
+    let size = f64::from(size);
+    if (0.0..=size).contains(&pixel) { ((pixel + 0.5) / size).min(1.0) } else { pixel / size }
+}
+
 async fn to_abs_pointer(params: &PointerParams) -> Result<(i32, i32)> {
     let (nx, ny) = if params.normalized {
         (params.x, params.y)
@@ -373,7 +381,7 @@ async fn to_abs_pointer(params: &PointerParams) -> Result<(i32, i32)> {
         if !video.ready || video.width == 0 || video.height == 0 {
             anyhow::bail!("video input not ready; pass normalized coordinates instead");
         }
-        (params.x / f64::from(video.width), params.y / f64::from(video.height))
+        (pixel_fraction(params.x, video.width), pixel_fraction(params.y, video.height))
     };
     if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
         anyhow::bail!("pointer position ({}, {}) is outside the screen", params.x, params.y);

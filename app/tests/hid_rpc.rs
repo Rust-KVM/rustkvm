@@ -1,3 +1,4 @@
+use rustkvm::api::handlers::hid::pixel_fraction;
 use rustkvm::api::{JsonRpcProcessor, JsonRpcResponse, default_registry};
 use serde_json::{Value, json};
 
@@ -47,6 +48,20 @@ async fn mouse_click_validates_button_and_position() {
     let detail =
         error_detail(call("mouseClick", json!({"x": 1.5, "y": 0.5, "normalized": true})).await);
     assert!(detail.contains("outside the screen"), "{detail}");
+}
+
+#[test]
+fn pixel_positions_land_on_that_pixel_on_the_host() {
+    for size in [1280u32, 1366, 1920, 2560, 3840] {
+        for pixel in 0..size {
+            let abs = (pixel_fraction(f64::from(pixel), size) * 32767.0).round() as u32;
+            // How libinput scales a 0..=32767 axis to the screen.
+            assert_eq!(abs * size / 32768, pixel, "{size}");
+        }
+        assert_eq!(pixel_fraction(f64::from(size), size), 1.0, "the far edge is still accepted");
+        assert!(pixel_fraction(-1.0, size) < 0.0);
+        assert!(pixel_fraction(f64::from(size) + 1.0, size) > 1.0);
+    }
 }
 
 #[tokio::test]
