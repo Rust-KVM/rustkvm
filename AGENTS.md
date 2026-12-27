@@ -104,6 +104,7 @@ lib.rs                   # module roots (see below)
 │   ├── routes.rs        # protected / public / developer / static
 │   ├── auth.rs          # login (rate-limited), logout, mode switch
 │   ├── ratelimit.rs     # login exponential backoff
+│   ├── origin_guard.rs  # hoop on every route: refuses cross-site writes/WebSockets, and unknown Host names while no password is set
 │   ├── device.rs        # device endpoints (robots.txt, info, cloud state, JPEG screenshot, `POST /device/rpc` JSON-RPC over HTTP, `GET /device/health`)
 │   ├── storage.rs       # virtual-media upload / list
 │   ├── webrtc_handlers.rs # offer/answer + signaling glue
