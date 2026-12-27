@@ -26,9 +26,6 @@ pub enum Error {
     #[error("failed to parse JSON output: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("mDNS server already running")]
-    MdnsAlreadyRunning,
-
     #[error("mDNS error: {0}")]
     Mdns(#[from] mdns_sd::Error),
 }

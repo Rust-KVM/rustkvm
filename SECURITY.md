@@ -49,5 +49,5 @@ access to the device.
 - Set a device password in the setup wizard; avoid `noPassword` mode on shared networks.
 - Treat API tokens like passwords. Revoke unused ones with the `revokeApiToken` RPC.
 - Keep the device off the public internet. Prefer a VPN such as Tailscale.
-- The default TLS certificate is self-signed and regenerated at every boot; install
+- The default TLS certificate is self-signed and unique to each device; install
   your own certificate if browsers must trust the device.

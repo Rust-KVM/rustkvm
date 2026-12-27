@@ -1,4 +1,4 @@
-use rustkvm::network::{parse_default_gateway, parse_nameservers};
+use rustkvm::network::{is_host_label, parse_default_gateway, parse_nameservers};
 
 // Captured from the dev board with both NICs on DHCP (eth0 via udhcpc,
 // eth1 via dhcpcd with metric 1003).
@@ -46,4 +46,15 @@ nameserver fe80::1
 nameserver not-an-ip
 ";
     assert_eq!(parse_nameservers(resolv), vec!["192.168.1.1", "fe80::1"]);
+}
+
+#[test]
+fn host_label_is_one_dns_label() {
+    for good in ["rustkvm", "kvm-2", "KVM1"] {
+        assert!(is_host_label(good), "{good}");
+    }
+    let too_long = "a".repeat(64);
+    for bad in ["", "rack.kvm", "my kvm", "-kvm", "kvm-", "客厅", &too_long] {
+        assert!(!is_host_label(bad), "{bad}");
+    }
 }

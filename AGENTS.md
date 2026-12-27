@@ -40,7 +40,7 @@ rustkvm/                     # root workspace
     src/lib.rs               # library root
   crates/
     rkvm-core/               # startup wall-clock sync
-    rkvm-net/                # mDNS, WoL, Tailscale CLI, local-IP enumeration
+    rkvm-net/                # mDNS, WoL, Tailscale CLI, network port enumeration
     rkvm-proto/              # shared protocol types (hidrpc binary + JSON-RPC), used by app + rkvm-web
     rkvm-vision/             # screen OCR on the RK3588 NPU (PP-OCRv4, librknnrt dlopened at run time)
     rkvm-web/                # Leptos 0.8 CSR WASM frontend (excluded; own Cargo.lock + toolchain)
@@ -60,12 +60,12 @@ RustKVM is a KVM-over-IP RK3588 appliance: a Rust backend (device binary) servin
 | Video           | `gstreamer` + Rockchip MPP (H.264/H.265 HW encode)              |
 | Streaming       | `webrtc` crate (peer connections, data channels)                |
 | Signaling       | WebSocket `/webrtc/signaling/client` (`web/webrtc_handlers.rs`) |
-| TLS             | `rustls` + `rcgen` (self-signed, generated at startup)          |
+| TLS             | `rustls` + `rcgen` (self-signed or custom, stored on userdata)   |
 | mDNS            | `rkvm-net::mdns` (wraps `mdns-sd`)                              |
 | Wake-on-LAN     | `rkvm-net::wol`                                                 |
 | Tailscale       | `rkvm-net::tailscale` (CLI shell-out)                           |
-| Local-IP        | `rkvm-net::local_ip` (`if-addrs`)                               |
-| Time sync       | `rkvm-core::time_sync` (HTTP `Date` fallback: steps the clock only when it is more than 3 s off; chrony owns it otherwise) |
+| Network ports   | `rkvm-net::ports` (`/sys/class/net` + `if-addrs`)               |
+| Time sync       | `rkvm-core::time_sync` (HTTP `Date` fallback, in the background: steps the clock only when it is more than 3 s off; chrony owns it otherwise) |
 | Protocol types  | `rkvm-proto` (hidrpc framing + JSON-RPC request/response/event) |
 | MQTT            | `app::mqtt` over `rumqttc` (HA discovery, commands, publish)    |
 | MCP             | `app::mcp` (Streamable-HTTP JSON responses at `POST /mcp`; tools wrap RPC methods, `rpc_call` reaches any method) |
@@ -86,9 +86,9 @@ RustKVM is a KVM-over-IP RK3588 appliance: a Rust backend (device binary) servin
 ### `app/src/`
 
 ```
-main.rs                  # CLI → failsafe → tuning → time_sync (+periodic 1h) → config → network (hostname+state monitor)
+main.rs                  # CLI → failsafe → tuning → time_sync (background, 1h) → config → network (hostname+state monitor)
                          # → watchdog → tls → prometheus → webrtc → usb → video
-                         # → virtual media restore → jiggler → mqtt → mdns → web/cloud → serve
+                         # → virtual media restore → jiggler → mqtt → web → mdns → cloud → serve
 lib.rs                   # module roots (see below)
 ├── cli.rs               # Clap arguments
 ├── config/              # OnceCell<ConfigManager>, TOML at /userdata/rustkvm/config.toml (auto-migrates legacy JSON)
@@ -129,7 +129,7 @@ lib.rs                   # module roots (see below)
 ├── state.rs             # AppState: sessions, the one current session (takeover), per-connection signaling channels
 ├── session.rs           # WebRTC session lifecycle (signaling lives in web/webrtc_handlers.rs and cloud/websocket.rs)
 ├── data_channel.rs      # WebRTC routes: rpc, disk, terminal, serial, hidrpc(+variants), upload_*, cdcacm
-├── tls.rs               # Self-signed certs via rcgen
+├── tls.rs               # HTTPS certificate: self-signed (rcgen) or custom, hot reload
 ├── terminal.rs          # web terminal: /bin/sh on a PTY (`AsyncFd`), one ordered output task per data channel, shell reaped on close
 ├── pipeline.rs          # Video/audio pipeline (zero-copy)
 ├── remote_mount.rs      # Remote filesystem mount
@@ -169,16 +169,16 @@ Populates `GIT_REVISION`, `GIT_BRANCH`, `BUILD_DATE`, `RUSTC_VERSION` via `cargo
 ```
 lib.rs                   # exposes `error` (Error/Result) + `time_sync`
 ├── error.rs             # crate Error/Result types
-└── time_sync.rs         # NTP-like best-effort sync at startup
+└── time_sync.rs         # HTTP `Date` clock check in the background
 ```
 
 ### `crates/rkvm-net/src/`
 
 ```
-lib.rs                   # exposes `error` (Error/Result), `local_ip`, `mdns`, `tailscale`, `wol`
+lib.rs                   # exposes `error` (Error/Result), `mdns`, `ports`, `tailscale`, `wol`
 ├── error.rs             # crate Error/Result types
-├── local_ip.rs          # first non-loopback IPv4 via `if-addrs`
-├── mdns/                # mDNS-SD service registration wrapper (config.rs, server.rs, mod.rs)
+├── mdns.rs              # announces the web UI as `<hostname>.local` on every port (IPv4)
+├── ports.rs             # physical network ports: MAC, link, IPv4 addresses
 ├── tailscale.rs         # `tailscale` CLI shell-out (status)
 └── wol.rs               # Wake-on-LAN magic-packet sender
 ```
@@ -208,6 +208,7 @@ lib.rs                   # re-exports hidrpc + jsonrpc
 ├── hidrpc.rs            # binary HID-RPC: VERSION, MessageType, framing, KeyboardReport
 ├── keymap.rs            # DOM code/alias → HID usage, US-layout text → macro steps, key combos
 ├── jsonrpc.rs           # JSON-RPC 2.0 request / response / error / event structs
+├── network.rs           # NetworkPort: one physical port in `getNetworkState`
 └── vision.rs            # screen OCR options and result (readScreenText), used by rkvm-vision and the OCR dialog
 ```
 
@@ -319,7 +320,7 @@ ssh root@<device_ip>
 - **Global state**: `OnceCell`/`OnceLock`. Panic on uninitialized access is intentional.
 - **Comments**: only when the *why* is non-obvious (hidden invariants, hardware quirks, workarounds) and for `unsafe { … }` blocks (`// SAFETY: …`). Section dividers, header banners, and "what this does" comments are forbidden — names should carry the meaning.
 - **Shared protocol**: types crossing the backend/frontend boundary live in `rkvm-proto` (no I/O, `serde`-only). Do not duplicate them in `app/` or `rkvm-web/`.
-- **Tests**: no `#[cfg(test)]` modules. Automated tests are integration tests in each crate's own `tests/` dir (`crates/rkvm-proto/tests/`, `app/tests/`) against the public API, run by `cargo test --workspace`. Changing the RPC method set requires updating `app/tests/rpc_methods.txt`. The root `tests/` holds WebRTC manual-test HTML pages only.
+- **Tests**: no `#[cfg(test)]` modules. Automated tests are integration tests in each crate's own `tests/` dir (`crates/rkvm-net/tests/`, `crates/rkvm-proto/tests/`, `app/tests/`) against the public API, run by `cargo test --workspace`. Changing the RPC method set requires updating `app/tests/rpc_methods.txt`. The root `tests/` holds WebRTC manual-test HTML pages only.
 
 ## Gotchas
 
@@ -328,7 +329,7 @@ ssh root@<device_ip>
 3. **Config path** — `/userdata/rustkvm/config.toml`. Legacy `config.json` is auto-migrated. Default `local_auth_mode = ""` (empty → frontend setup wizard). Persisted RPC settings: `auto_update_enabled`, `include_pre_release`, `network_config.ipv4_mode` (old `ai_*` / `display_*` keys are dropped on load). Persisted file: `serialCommandHistory.json`.
 4. **Auth middleware** — Salvo hoops auto-call `ctrl.call_next()` on return. Do NOT add it manually.
 5. **Error bodies** — Salvo `StatusError` renders empty on 4xx/5xx. Frontend checks status codes, not body.
-6. **TLS certs** at `/tmp/rustkvm/` — not persisted across reboots.
+6. **TLS certs** at `/userdata/rustkvm/tls/` (`self-signed.pem`, `custom.pem`; certificate + key in one file) — kept across restarts so browser exceptions stay valid; `tls_mode` in the config picks one. The self-signed one is only replaced when an address or name is missing from it, or 30 days before it expires.
 7. **Device stability** — `killall -9` triggers watchdog reboot. Stop the app with `/etc/init.d/S99rustkvm stop` (stops the supervisor, then SIGTERM).
 8. **Version reporting** — use `version::built_app_version()` and `version::VersionInfo`. Never hard-code version strings in event payloads.
 9. **Frontend is a separate crate** — `rkvm-web` is workspace-excluded with its own `Cargo.lock`/toolchain. Build it with Trunk first; the app embeds `crates/rkvm-web/dist/` at compile time, so stale/missing `dist/` ships stale UI. The old `client/static` upstream-Go SPA mirror no longer exists.

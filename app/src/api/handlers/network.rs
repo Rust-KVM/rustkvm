@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow};
 use parking_lot::RwLock;
+use rkvm_proto::network::NetworkPort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
@@ -34,6 +35,7 @@ pub struct NetworkStateResponse {
     pub ip: String,
     pub gateway: Option<String>,
     pub dns: Vec<String>,
+    pub ports: Vec<NetworkPort>,
 }
 
 pub fn get_network_state() -> Result<NetworkStateResponse> {
@@ -44,7 +46,16 @@ pub fn get_network_state() -> Result<NetworkStateResponse> {
     } else {
         state.dns_servers
     };
-    Ok(NetworkStateResponse { online: state.online, ip: state.ipv4_address, gateway, dns })
+    let ports = rkvm_net::ports::ports()
+        .into_iter()
+        .map(|port| NetworkPort {
+            name: port.name,
+            mac: port.mac,
+            link_up: port.link_up,
+            ips: port.ipv4.iter().map(ToString::to_string).collect(),
+        })
+        .collect();
+    Ok(NetworkStateResponse { online: state.online, ip: state.ipv4_address, gateway, dns, ports })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -92,15 +103,15 @@ const DHCPCD_PIDFILE: &str = "/var/run/dhcpcd/pid";
 
 pub async fn renew_dhcp_lease() -> Result<Value> {
     info!("DHCP lease renewal requested");
-    let if_name = crate::network::NET_IF_NAME;
-    // Ask the running dhcpcd to rebind rather than starting a second client
-    // on the same NIC; older images without dhcpcd still use one-shot udhcpc.
-    let (client, args): (&str, Vec<&str>) = if std::path::Path::new(DHCPCD_PIDFILE).exists() {
-        ("dhcpcd", vec!["-n", if_name])
+    // Ask the running dhcpcd to rebind (every port, the device has two) rather
+    // than starting a second client on the same NIC; older images without
+    // dhcpcd still use one-shot udhcpc.
+    let (client, args): (&str, &[&str]) = if std::path::Path::new(DHCPCD_PIDFILE).exists() {
+        ("dhcpcd", &["-n"])
     } else {
-        ("/sbin/udhcpc", vec!["-i", if_name, "-q", "-n", "-t", "3"])
+        ("/sbin/udhcpc", &["-i", crate::network::NET_IF_NAME, "-q", "-n", "-t", "3"])
     };
-    let status = tokio::process::Command::new(client).args(&args).status().await;
+    let status = tokio::process::Command::new(client).args(args).status().await;
     match status {
         Ok(s) if s.success() => Ok(Value::Null),
         Ok(s) => Err(anyhow::anyhow!("{client} exited with status {s}")),

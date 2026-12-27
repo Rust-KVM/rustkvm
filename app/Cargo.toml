@@ -50,6 +50,7 @@ sha2.workspace               = true
 bcrypt.workspace             = true
 rustls.workspace             = true
 rcgen.workspace              = true
+x509-parser.workspace        = true
 
 # HTTP
 reqwest.workspace            = true

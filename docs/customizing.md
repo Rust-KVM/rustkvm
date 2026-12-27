@@ -18,7 +18,7 @@ and restart with `/etc/init.d/S99rustkvm restart`.
 
 ```toml
 [network_config]
-hostname = "mykvm"           # system hostname; mDNS keeps the --mdns-hostname name
+hostname = "mykvm"           # system hostname, mDNS name and name in the HTTPS certificate
 
 [usb_config]                 # all five keys are required in this table
 vendor_id = "0x1d6b"
@@ -37,7 +37,7 @@ change the default in the source instead.
 
 | What | Where |
 | --- | --- |
-| mDNS name (`rustkvm.local`) and fallback hostname | `default_value` of `mdns_hostname` in `app/src/cli.rs` |
+| Default hostname and mDNS name (`rustkvm.local`) | `default_value` of `mdns_hostname` in `app/src/cli.rs` |
 | Browser tab title | `<title>` in `crates/rkvm-web/index.html` |
 | Name in the sidebar, login card and page header | `"rustkvm"` strings in `crates/rkvm-web/src/shell/sidebar.rs` and `crates/rkvm-web/src/app.rs` |
 | USB manufacturer, product, VID/PID | `impl Default for UsbConfig` in `app/src/config/types.rs` |

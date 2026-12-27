@@ -1,4 +1,4 @@
-use rkvm_net::mdns::{Mdns, MdnsListenOptions, MdnsOptions};
+use rkvm_net::mdns::Mdns;
 use rustkvm::cli::Cli;
 use rustkvm::hardware::usb::storage as virtual_media;
 use rustkvm::hardware::{hw, jiggler, tuning, usb};
@@ -6,21 +6,6 @@ use rustkvm::{cloud, config, failsafe, mqtt, network, observability, tls, video,
 use tokio::signal;
 use tokio_util::sync::CancellationToken;
 use tracing::{Level, error, info, warn};
-
-static MDNS: once_cell::sync::OnceCell<Mdns> = once_cell::sync::OnceCell::new();
-
-async fn init_mdns(hostname: &str) -> anyhow::Result<()> {
-    let fqdn = format!("{}.local", hostname);
-
-    let mdns = Mdns::new(MdnsOptions {
-        local_names: vec![hostname.to_string(), fqdn],
-        listen_options: MdnsListenOptions { ipv4: true, ipv6: true },
-    })?;
-
-    MDNS.set(mdns).map_err(|_| anyhow::anyhow!("Failed to initialize mDNS"))?;
-
-    Ok(())
-}
 
 fn init_tracing(cli: &Cli) {
     use std::io::IsTerminal;
@@ -121,17 +106,12 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
 
     tuning::apply_rk3588_tuning().await;
 
-    if let Err(e) = rkvm_core::time_sync::sync_time_once().await {
-        warn!("Time sync failed (non-fatal if clock already correct): {}", e);
-    }
-    rkvm_core::time_sync::spawn_periodic_resync(tokio::time::Duration::from_secs(3600));
+    rkvm_core::time_sync::spawn(tokio::time::Duration::from_secs(3600));
 
     config::init_config().await?;
     apply_saved_log_level(&cli).await;
 
-    if let Err(e) = network::init_network(&cli.network.mdns_hostname).await {
-        warn!("Failed to apply system hostname: {}", e);
-    }
+    let hostname = network::init_hostname(&cli.network.mdns_hostname).await;
     network::spawn_state_monitor(tokio::time::Duration::from_secs(30));
 
     let path_warnings = config::validate_hardware_paths().await;
@@ -178,11 +158,15 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
 
     tokio::spawn(mqtt::start_mqtt());
 
-    if !cli.network.mdns_disable {
-        init_mdns(&cli.network.mdns_hostname).await?;
-    }
+    let web_handle = web::init(&hostname, &cli.network).await?;
 
-    let web_handle = web::init().await?;
+    let mdns = if cli.network.mdns_disable {
+        None
+    } else {
+        Mdns::start(&hostname, cli.network.http_addr.port(), cli.network.https_addr.port())
+            .inspect_err(|e| warn!("mDNS not available, {hostname}.local will not resolve: {e}"))
+            .ok()
+    };
 
     if !cli.network.cloud_disable {
         tokio::spawn(async {
@@ -211,6 +195,12 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
     }
 
     info!("Starting graceful shutdown...");
+
+    if let Some(mdns) = &mdns
+        && let Err(e) = mdns.stop()
+    {
+        warn!("mDNS not withdrawn: {e}");
+    }
 
     wd_cancel.cancel();
     let _ = wd_task.await;

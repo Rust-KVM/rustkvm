@@ -5,6 +5,10 @@ use tokio::net::UdpSocket;
 use tracing::{info, warn};
 
 use crate::error::{Error, Result};
+use crate::ports;
+
+const LIMITED_BROADCAST: &str = "255.255.255.255";
+const WOL_PORT: u16 = 9;
 
 pub async fn send_magic_packet(mac_address: &str, broadcast_ip: Option<&str>) -> Result<()> {
     let mac = MacAddr6::from_str(mac_address)
@@ -16,16 +20,35 @@ pub async fn send_magic_packet(mac_address: &str, broadcast_ip: Option<&str>) ->
         packet.extend_from_slice(mac.as_bytes());
     }
 
-    let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
-    socket.set_broadcast(true)?;
-
-    let target_ip = broadcast_ip.unwrap_or("255.255.255.255");
-    let target = (target_ip, 9u16);
-    let sent = socket.send_to(&packet, target).await?;
-    if sent != packet.len() {
-        warn!("partial WOL packet sent");
+    // An explicit address is routed as usual.
+    if let Some(target) = broadcast_ip {
+        send(&packet, target, None).await?;
+        info!(mac = mac_address, target, "WOL magic packet sent");
+        return Ok(());
     }
 
-    info!(mac = mac_address, target = target_ip, "WOL magic packet sent");
+    // The kernel sends a broadcast out of the default route's port only, so a
+    // computer behind the other port would never see it.
+    let mut sent_on = Vec::new();
+    for port in ports::ports().into_iter().filter(|p| p.link_up) {
+        match send(&packet, LIMITED_BROADCAST, Some(&port.name)).await {
+            Ok(()) => sent_on.push(port.name),
+            Err(e) => warn!(port = port.name, "WOL magic packet not sent: {e}"),
+        }
+    }
+    if sent_on.is_empty() {
+        send(&packet, LIMITED_BROADCAST, None).await?;
+    }
+    info!(mac = mac_address, ports = ?sent_on, "WOL magic packet broadcast");
+    Ok(())
+}
+
+async fn send(packet: &[u8], target: &str, port: Option<&str>) -> Result<()> {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).await?;
+    socket.set_broadcast(true)?;
+    if let Some(name) = port {
+        socket.bind_device(Some(name.as_bytes()))?;
+    }
+    socket.send_to(packet, (target, WOL_PORT)).await?;
     Ok(())
 }
