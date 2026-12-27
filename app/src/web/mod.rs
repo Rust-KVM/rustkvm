@@ -9,11 +9,12 @@ use crate::config::get_config_manager;
 use crate::state::AppState;
 use crate::tls;
 
-mod auth;
+pub(crate) mod auth;
 mod device;
 mod pprof;
-mod ratelimit;
+pub mod ratelimit;
 mod routes;
+pub mod sessions;
 mod storage;
 mod types;
 mod webrtc_handlers;
@@ -26,6 +27,14 @@ pub fn get_global_app_state() -> &'static Arc<AppState> {
 
 pub(crate) fn global_app_state() -> Option<Arc<AppState>> {
     GLOBAL_APP_STATE.get().cloned()
+}
+
+/// Closes live WebRTC sessions (video, input, root terminal) whose login has
+/// just ended; refusing the cookie or token only stops new connections.
+pub(crate) async fn close_ended_sessions() {
+    if let Some(app_state) = global_app_state() {
+        app_state.close_ended_sessions().await;
+    }
 }
 
 pub async fn init() -> Result<JoinHandle<()>> {

@@ -135,12 +135,14 @@ pub fn create_default_registry() -> RpcRegistry {
     registry.register_async("createApiToken", |_params| {
         Box::pin(async move {
             let token = crate::config::get_config_manager().create_api_token().await?;
+            crate::web::close_ended_sessions().await;
             Ok(serde_json::json!({ "token": token }))
         })
     });
     registry.register_async("revokeApiToken", |_params| {
         Box::pin(async move {
             crate::config::get_config_manager().revoke_api_token().await?;
+            crate::web::close_ended_sessions().await;
             Ok(Value::Null)
         })
     });

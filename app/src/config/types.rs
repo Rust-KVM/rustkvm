@@ -213,8 +213,6 @@ pub struct Config {
     pub include_pre_release: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hashed_password: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub local_auth_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_token_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,7 +257,6 @@ impl Default for Config {
             auto_update_enabled: true,
             include_pre_release: false,
             hashed_password: None,
-            local_auth_token: None,
             api_token_sha256: None,
             api_token_created_at: None,
             local_auth_mode: String::new(),

@@ -1,8 +1,6 @@
 use salvo::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use salvo::prelude::*;
-use uuid::Uuid;
 
-use super::auth::set_auth_cookie;
 use super::global_app_state;
 use super::types::{
     ApiResponse, CloudStateResponse, DeviceStatusResponse, LocalDeviceResponse, SetupRequest,
@@ -30,16 +28,17 @@ pub(super) async fn handle_device_status() -> Result<Json<DeviceStatusResponse>,
     Ok(Json(DeviceStatusResponse { is_setup }))
 }
 
+/// First-run setup. Everything is checked before anything is saved: a device
+/// in password mode without a password can no longer be set up or logged in to.
 #[endpoint]
 pub(super) async fn handle_device_setup(
     req: &mut Request,
     res: &mut Response,
 ) -> Result<Json<ApiResponse>, StatusError> {
     let config_manager = get_config_manager();
-    let config = config_manager.get().await;
-
-    if !config.local_auth_mode.is_empty() || config.hashed_password.is_some() {
-        return Err(StatusError::bad_request().brief("Device is already set up"));
+    let already_set_up = || StatusError::bad_request().brief("Device is already set up");
+    if config_manager.is_setup().await {
+        return Err(already_set_up());
     }
 
     let setup_req: SetupRequest = req
@@ -47,49 +46,25 @@ pub(super) async fn handle_device_setup(
         .await
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
 
-    if setup_req.local_auth_mode != "password" && setup_req.local_auth_mode != "noPassword" {
-        return Err(StatusError::bad_request().brief("Invalid localAuthMode"));
-    }
-
-    config_manager
-        .set_auth_mode(setup_req.local_auth_mode.clone())
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save config"))?;
-
-    if setup_req.local_auth_mode == "password" {
-        let password = setup_req.password.ok_or_else(|| {
-            StatusError::bad_request().brief("Password is required for password mode")
-        })?;
-
-        if password.is_empty() {
-            return Err(StatusError::bad_request().brief("Password is required for password mode"));
+    let hashed_password = match setup_req.local_auth_mode.as_str() {
+        "password" => {
+            let password = setup_req.password.unwrap_or_default();
+            Some(super::auth::hash_new_password(&password).await?)
         }
+        "noPassword" => None,
+        _ => return Err(StatusError::bad_request().brief("Invalid localAuthMode")),
+    };
+    let with_password = hashed_password.is_some();
 
-        let hashed_password = config_manager
-            .hash_password(&password)
-            .await
-            .map_err(|_| StatusError::internal_server_error().brief("Failed to hash password"))?;
-        let auth_token = Uuid::new_v4().to_string();
-
-        config_manager
-            .set_hashed_password(Some(hashed_password))
-            .await
-            .map_err(|_| StatusError::internal_server_error().brief("Failed to save password"))?;
-        config_manager
-            .set_auth_token(Some(auth_token.clone()))
-            .await
-            .map_err(|_| StatusError::internal_server_error().brief("Failed to save config"))?;
-
-        set_auth_cookie(res, &auth_token, time::Duration::days(7));
-    } else {
-        config_manager
-            .set_hashed_password(None)
-            .await
-            .map_err(|_| StatusError::internal_server_error().brief("Failed to save config"))?;
-        config_manager
-            .set_auth_token(None)
-            .await
-            .map_err(|_| StatusError::internal_server_error().brief("Failed to save config"))?;
+    if !config_manager
+        .switch_auth_mode("", &setup_req.local_auth_mode, hashed_password)
+        .await
+        .map_err(|_| StatusError::internal_server_error().brief("Failed to save config"))?
+    {
+        return Err(already_set_up());
+    }
+    if with_password {
+        super::auth::restart_logins(res).await?;
     }
 
     Ok(Json(ApiResponse { message: "Device setup completed successfully".to_string() }))

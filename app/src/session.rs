@@ -6,12 +6,16 @@ use webrtc::data_channel::RTCDataChannel;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 
+use crate::web::sessions::Login;
+
 /// Upper bound on waiting for host and server-reflexive candidates.
 const GATHERING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Session {
     pub id: Arc<str>,
+    /// Who opened it; the session ends when this login does.
+    pub login: Login,
     pub peer_connection: Option<Arc<RTCPeerConnection>>,
     pub video_track: Option<Arc<TrackLocalStaticSample>>,
     pub audio_track: Option<Arc<TrackLocalStaticSample>>,
@@ -35,9 +39,10 @@ impl fmt::Display for Session {
 }
 
 impl Session {
-    pub fn new(id: impl Into<Arc<str>>) -> Self {
+    pub fn new(id: impl Into<Arc<str>>, login: Login) -> Self {
         Self {
             id: id.into(),
+            login,
             peer_connection: None,
             video_track: None,
             audio_track: None,

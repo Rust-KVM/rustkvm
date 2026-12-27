@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use bcrypt::{DEFAULT_COST, hash, verify};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{info, warn};
 
 use crate::config::api_token::{self, ApiTokenState};
@@ -13,13 +13,21 @@ use crate::config::types::Config;
 pub struct ConfigManager {
     config: Arc<RwLock<Config>>,
     persistence: ConfigPersistence,
+    /// Held for a whole read-change-save cycle: two saves at once would write
+    /// the same temp file.
+    writer: Mutex<()>,
 }
 
 impl ConfigManager {
     pub fn new() -> Self {
+        Self::with_persistence(ConfigPersistence::new())
+    }
+
+    pub fn with_persistence(persistence: ConfigPersistence) -> Self {
         Self {
             config: Arc::new(RwLock::new(Config::default())),
-            persistence: ConfigPersistence::new(),
+            persistence,
+            writer: Mutex::new(()),
         }
     }
 
@@ -31,6 +39,7 @@ impl ConfigManager {
     }
 
     pub async fn save(&self) -> Result<()> {
+        let _writer = self.writer.lock().await;
         let config = self.config.read().await;
         self.persistence.save(&config).await?;
         info!("Configuration saved successfully");
@@ -41,43 +50,68 @@ impl ConfigManager {
         self.config.read().await.clone()
     }
 
+    /// Applies `updater` to a copy, then validates and saves it. The running
+    /// configuration changes only when both succeed, so a rejected value can
+    /// neither take effect nor make every later save fail.
     pub async fn update<F>(&self, updater: F) -> Result<()>
     where
         F: FnOnce(&mut Config),
     {
-        {
-            let mut config = self.config.write().await;
-            updater(&mut config);
+        let _writer = self.writer.lock().await;
+        let mut next = self.get().await;
+        updater(&mut next);
 
-            if let Err(errors) = config.validate() {
-                warn!("Configuration validation failed: {:?}", errors);
-                bail!("Configuration validation failed: {:?}", errors);
-            }
+        if let Err(errors) = next.validate() {
+            warn!("Configuration validation failed: {:?}", errors);
+            bail!("Configuration validation failed: {:?}", errors);
         }
 
-        self.save().await?;
+        self.persistence.save(&next).await?;
+        *self.config.write().await = next;
         Ok(())
     }
 
-    pub async fn set_auth_mode(&self, mode: String) -> Result<()> {
+    /// Goes from auth mode `from` to `to` with the given password hash, in one
+    /// save. Returns false, changing nothing, when the device is no longer in
+    /// mode `from` (another request got there first).
+    pub async fn switch_auth_mode(
+        &self,
+        from: &str,
+        to: &str,
+        hashed_password: Option<String>,
+    ) -> Result<bool> {
+        let mut switched = false;
         self.update(|config| {
-            config.local_auth_mode = mode;
+            if config.local_auth_mode == from {
+                config.local_auth_mode = to.to_string();
+                config.hashed_password = hashed_password;
+                switched = true;
+            }
+        })
+        .await?;
+        Ok(switched)
+    }
+
+    /// Defaults for everything except what decides who can reach the device:
+    /// the password, the API token and the network settings.
+    pub async fn reset_settings(&self) -> Result<()> {
+        self.update(|config| {
+            let old = std::mem::take(config);
+            config.device_id = old.device_id;
+            config.local_auth_mode = old.local_auth_mode;
+            config.hashed_password = old.hashed_password;
+            config.api_token_sha256 = old.api_token_sha256;
+            config.api_token_created_at = old.api_token_created_at;
+            config.local_loopback_only = old.local_loopback_only;
+            config.network_config = old.network_config;
         })
         .await
     }
 
-    pub async fn set_hashed_password(&self, hashed_password: Option<String>) -> Result<()> {
-        self.update(|config| {
-            config.hashed_password = hashed_password;
-        })
-        .await
-    }
-
-    pub async fn set_auth_token(&self, token: Option<String>) -> Result<()> {
-        self.update(|config| {
-            config.local_auth_token = token;
-        })
-        .await
+    /// Back to an unconfigured device, in memory too: a save after this must
+    /// not bring the old password back.
+    pub async fn factory_reset(&self) -> Result<()> {
+        self.update(|config| *config = Config::default()).await
     }
 
     pub async fn set_cloud_config(
@@ -103,16 +137,6 @@ impl ConfigManager {
     /// request paths: `get` clones every string in the configuration.
     pub async fn read<R>(&self, f: impl FnOnce(&Config) -> R) -> R {
         f(&*self.config.read().await)
-    }
-
-    pub async fn validate_auth_token(&self, token: &str) -> bool {
-        self.read(|config| {
-            config.local_auth_mode == "noPassword"
-                || config.local_auth_token.as_deref().is_some_and(|stored| {
-                    !token.is_empty() && api_token::secrets_match(token, stored)
-                })
-        })
-        .await
     }
 
     pub async fn create_api_token(&self) -> Result<String> {

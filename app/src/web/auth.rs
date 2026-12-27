@@ -1,13 +1,16 @@
+use std::time::Instant;
+
+use rkvm_proto::auth::{PasswordProblem, password_problem};
 use salvo::http::cookie::{Cookie, SameSite};
 use salvo::prelude::*;
-use tracing::warn;
-use uuid::Uuid;
 
-use super::ratelimit::{PASSWORD_RATE_LIMITER, client_ip, too_many_requests_error};
+use super::close_ended_sessions;
+use super::ratelimit::{PASSWORD_RATE_LIMITER, client_ip};
+use super::sessions::{LOGIN_SESSIONS, Login, SESSION_DAYS};
 use super::types::{ApiResponse, ChangePasswordRequest, LoginRequest, SetPasswordRequest};
 use crate::config::get_config_manager;
 
-pub(super) fn set_auth_cookie(res: &mut Response, token: &str, max_age: time::Duration) {
+fn set_auth_cookie(res: &mut Response, token: &str, max_age: time::Duration) {
     let cookie = Cookie::build(("authToken", token.to_string()))
         .max_age(max_age)
         .path("/")
@@ -20,23 +23,73 @@ pub(super) fn set_auth_cookie(res: &mut Response, token: &str, max_age: time::Du
     }
 }
 
+fn save_failed(e: anyhow::Error) -> StatusError {
+    tracing::error!("saving login settings failed: {e:#}");
+    StatusError::internal_server_error().brief("Failed to save configuration")
+}
+
+/// Checks the device password. Every request that carries one comes through
+/// here, so each guess counts towards the lockout whatever the endpoint.
+pub(crate) async fn check_password(
+    req: &Request,
+    res: &mut Response,
+    password: &str,
+) -> Result<(), StatusError> {
+    let ip = client_ip(req);
+    if let Err(retry_after) = PASSWORD_RATE_LIMITER.begin_attempt(ip, Instant::now()) {
+        res.headers_mut().insert("Retry-After", retry_after.into());
+        return Err(StatusError::too_many_requests()
+            .brief("Too many failed attempts. Please try again later."));
+    }
+    if !get_config_manager().validate_password(password).await {
+        tracing::warn!("wrong device password from {ip}");
+        return Err(StatusError::unauthorized().brief("Invalid password"));
+    }
+    PASSWORD_RATE_LIMITER.record_success(ip);
+    Ok(())
+}
+
+pub(super) async fn hash_new_password(password: &str) -> Result<String, StatusError> {
+    match password_problem(password) {
+        Some(PasswordProblem::TooShort) => {
+            return Err(StatusError::bad_request().brief("Password is too short"));
+        }
+        Some(PasswordProblem::TooLong) => {
+            return Err(StatusError::bad_request().brief("Password is too long"));
+        }
+        None => {}
+    }
+    get_config_manager()
+        .hash_password(password)
+        .await
+        .map_err(|_| StatusError::internal_server_error().brief("Failed to hash password"))
+}
+
+/// Ends every login and starts a new one for this browser. Its own live session
+/// ends too and comes back with the new cookie, so give the page a second to
+/// say so.
+pub(super) async fn restart_logins(res: &mut Response) -> Result<(), StatusError> {
+    LOGIN_SESSIONS.clear().await.map_err(save_failed)?;
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        close_ended_sessions().await;
+    });
+    start_login(res).await
+}
+
+async fn start_login(res: &mut Response) -> Result<(), StatusError> {
+    let token = LOGIN_SESSIONS.create(chrono::Utc::now().timestamp()).await.map_err(save_failed)?;
+    set_auth_cookie(res, &token, time::Duration::days(SESSION_DAYS));
+    Ok(())
+}
+
 #[endpoint]
 pub(super) async fn handle_login_local(
     req: &mut Request,
     res: &mut Response,
 ) -> Result<Json<ApiResponse>, StatusError> {
-    let config_manager = get_config_manager();
-    let config = config_manager.get().await;
-
-    if config.local_auth_mode == "noPassword" {
+    if get_config_manager().read(|c| c.local_auth_mode == "noPassword").await {
         return Err(StatusError::bad_request().brief("Login is disabled in noPassword mode"));
-    }
-
-    let ip = client_ip(req);
-    if let Some(ip) = ip
-        && let Err(retry_after) = PASSWORD_RATE_LIMITER.is_allowed(ip)
-    {
-        return Err(too_many_requests_error(res, retry_after));
     }
 
     let login_req: LoginRequest = req
@@ -44,42 +97,22 @@ pub(super) async fn handle_login_local(
         .await
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
 
-    if !config_manager.validate_password(&login_req.password).await {
-        if let Some(ip) = ip {
-            PASSWORD_RATE_LIMITER.record_failure(ip);
-        }
-        return Err(StatusError::unauthorized().brief("Invalid password"));
-    }
-    if let Some(ip) = ip {
-        PASSWORD_RATE_LIMITER.record_success(ip);
-    }
-
-    let auth_token = Uuid::new_v4().to_string();
-    config_manager
-        .set_auth_token(Some(auth_token.clone()))
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-
-    let updated_config = config_manager.get().await;
-    if updated_config.local_auth_token != Some(auth_token.clone()) {
-        warn!("Auth token not properly saved to configuration");
-        return Err(StatusError::internal_server_error().brief("Failed to save configuration"));
-    }
-
-    set_auth_cookie(res, &auth_token, time::Duration::days(7));
+    check_password(req, res, &login_req.password).await?;
+    start_login(res).await?;
 
     Ok(Json(ApiResponse { message: "Login successful".to_string() }))
 }
 
+/// Ends the login that sent the request; other browsers stay logged in.
 #[endpoint]
-pub(super) async fn handle_logout(res: &mut Response) -> Result<Json<ApiResponse>, StatusError> {
-    let config_manager = get_config_manager();
-
-    config_manager
-        .set_auth_token(None)
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-
+pub(super) async fn handle_logout(
+    depot: &mut Depot,
+    res: &mut Response,
+) -> Result<Json<ApiResponse>, StatusError> {
+    if let Ok(Login::Browser(id)) = depot.get_typed::<Login>() {
+        LOGIN_SESSIONS.remove(id).await.map_err(save_failed)?;
+        close_ended_sessions().await;
+    }
     set_auth_cookie(res, "", time::Duration::seconds(-1));
 
     Ok(Json(ApiResponse { message: "Logout successful".to_string() }))
@@ -91,45 +124,25 @@ pub(super) async fn create_password_local(
     res: &mut Response,
 ) -> Result<Json<ApiResponse>, StatusError> {
     let config_manager = get_config_manager();
-    let config = config_manager.get().await;
-
-    if config.hashed_password.is_some() {
-        return Err(StatusError::bad_request().brief("Password already set"));
-    }
-
-    if config.local_auth_mode != "noPassword" {
-        return Err(StatusError::bad_request().brief("Password mode is not enabled"));
+    let not_open = || StatusError::bad_request().brief("Password mode is already enabled");
+    if config_manager.read(|c| c.local_auth_mode != "noPassword").await {
+        return Err(not_open());
     }
 
     let password_req: SetPasswordRequest = req
         .parse_json()
         .await
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
+    let hash = hash_new_password(&password_req.password).await?;
 
-    if password_req.password.is_empty() {
-        return Err(StatusError::bad_request().brief("Invalid request"));
+    if !config_manager
+        .switch_auth_mode("noPassword", "password", Some(hash))
+        .await
+        .map_err(save_failed)?
+    {
+        return Err(not_open());
     }
-
-    let hashed_password = config_manager
-        .hash_password(&password_req.password)
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to hash password"))?;
-    let auth_token = Uuid::new_v4().to_string();
-
-    config_manager
-        .set_hashed_password(Some(hashed_password))
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save password"))?;
-    config_manager
-        .set_auth_token(Some(auth_token.clone()))
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-    config_manager
-        .set_auth_mode("password".to_string())
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-
-    set_auth_cookie(res, &auth_token, time::Duration::days(7));
+    restart_logins(res).await?;
 
     Ok(Json(ApiResponse { message: "Password set successfully".to_string() }))
 }
@@ -140,14 +153,9 @@ pub(super) async fn modify_password_local(
     res: &mut Response,
 ) -> Result<Json<ApiResponse>, StatusError> {
     let config_manager = get_config_manager();
-    let config = config_manager.get().await;
-
-    if config.hashed_password.is_none() {
-        return Err(StatusError::bad_request().brief("Password is not set"));
-    }
-
-    if config.local_auth_mode != "password" {
-        return Err(StatusError::bad_request().brief("Password mode is not enabled"));
+    let not_enabled = || StatusError::bad_request().brief("Password mode is not enabled");
+    if config_manager.read(|c| c.local_auth_mode != "password").await {
+        return Err(not_enabled());
     }
 
     let change_req: ChangePasswordRequest = req
@@ -155,30 +163,17 @@ pub(super) async fn modify_password_local(
         .await
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
 
-    if change_req.old_password.is_empty() || change_req.new_password.is_empty() {
-        return Err(StatusError::bad_request().brief("Invalid request"));
+    check_password(req, res, &change_req.old_password).await?;
+    let hash = hash_new_password(&change_req.new_password).await?;
+
+    if !config_manager
+        .switch_auth_mode("password", "password", Some(hash))
+        .await
+        .map_err(save_failed)?
+    {
+        return Err(not_enabled());
     }
-
-    if !config_manager.validate_password(&change_req.old_password).await {
-        return Err(StatusError::unauthorized().brief("Incorrect old password"));
-    }
-
-    let new_hashed_password = config_manager
-        .hash_password(&change_req.new_password)
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to hash new password"))?;
-    let new_auth_token = Uuid::new_v4().to_string();
-
-    config_manager
-        .set_hashed_password(Some(new_hashed_password))
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save new password"))?;
-    config_manager
-        .set_auth_token(Some(new_auth_token.clone()))
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-
-    set_auth_cookie(res, &new_auth_token, time::Duration::days(7));
+    restart_logins(res).await?;
 
     Ok(Json(ApiResponse { message: "Password updated successfully".to_string() }))
 }
@@ -189,14 +184,9 @@ pub(super) async fn disable_local_password(
     res: &mut Response,
 ) -> Result<Json<ApiResponse>, StatusError> {
     let config_manager = get_config_manager();
-    let config = config_manager.get().await;
-
-    if config.hashed_password.is_none() {
-        return Err(StatusError::bad_request().brief("Password is not set"));
-    }
-
-    if config.local_auth_mode != "password" {
-        return Err(StatusError::bad_request().brief("Password mode is not enabled"));
+    let not_enabled = || StatusError::bad_request().brief("Password mode is not enabled");
+    if config_manager.read(|c| c.local_auth_mode != "password").await {
+        return Err(not_enabled());
     }
 
     let login_req: LoginRequest = req
@@ -204,27 +194,16 @@ pub(super) async fn disable_local_password(
         .await
         .map_err(|e| StatusError::bad_request().brief(format!("Invalid JSON: {e}")))?;
 
-    if login_req.password.is_empty() {
-        return Err(StatusError::bad_request().brief("Invalid request"));
+    check_password(req, res, &login_req.password).await?;
+
+    if !config_manager
+        .switch_auth_mode("password", "noPassword", None)
+        .await
+        .map_err(save_failed)?
+    {
+        return Err(not_enabled());
     }
-
-    if !config_manager.validate_password(&login_req.password).await {
-        return Err(StatusError::unauthorized().brief("Incorrect password"));
-    }
-
-    config_manager
-        .set_hashed_password(None)
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-    config_manager
-        .set_auth_token(None)
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-    config_manager
-        .set_auth_mode("noPassword".to_string())
-        .await
-        .map_err(|_| StatusError::internal_server_error().brief("Failed to save configuration"))?;
-
+    LOGIN_SESSIONS.clear().await.map_err(save_failed)?;
     set_auth_cookie(res, "", time::Duration::seconds(-1));
 
     Ok(Json(ApiResponse { message: "Password disabled successfully".to_string() }))

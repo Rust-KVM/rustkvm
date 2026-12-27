@@ -5,8 +5,10 @@ use salvo::prelude::*;
 use serde_json::json;
 use tracing::{debug, warn};
 
-use crate::config::api_token::bearer_token;
+use crate::config::api_token::{bearer_token, hash_token};
 use crate::config::{get_config_manager, get_dev_mode_state};
+use crate::web::auth::check_password;
+use crate::web::sessions::{LOGIN_SESSIONS, Login};
 
 fn extract_basic_auth(auth_header: &str) -> Option<(String, String)> {
     if !auth_header.starts_with("Basic ") {
@@ -23,28 +25,37 @@ fn extract_basic_auth(auth_header: &str) -> Option<(String, String)> {
     None
 }
 
+async fn authenticate(req: &Request) -> Option<Login> {
+    let config_manager = get_config_manager();
+
+    if config_manager.read(|c| c.local_auth_mode == "noPassword").await {
+        return Some(Login::NoPassword);
+    }
+
+    if let Some(cookie) = req.cookie("authToken")
+        && let Some(id) = LOGIN_SESSIONS.find(cookie.value(), chrono::Utc::now().timestamp()).await
+    {
+        return Some(Login::Browser(id.into()));
+    }
+
+    let header = req.headers().get("Authorization")?.to_str().ok()?;
+    let token = bearer_token(header)?;
+    config_manager
+        .validate_api_token(token)
+        .await
+        .then(|| Login::ApiToken(hash_token(token).into()))
+}
+
+/// Lets a request through with its [`Login`] in the depot.
 #[handler]
 pub async fn auth_middleware(
     req: &mut Request,
-    _depot: &mut Depot,
+    depot: &mut Depot,
     res: &mut Response,
     ctrl: &mut FlowCtrl,
 ) {
-    let config_manager = get_config_manager();
-
-    // Also true in noPassword mode, whatever the cookie.
-    let cookie = req.cookie("authToken").map(|cookie| cookie.value()).unwrap_or_default();
-    if config_manager.validate_auth_token(cookie).await {
-        debug!("Authentication successful: valid auth token or noPassword mode");
-        return;
-    }
-
-    if let Some(auth_header) = req.headers().get("Authorization")
-        && let Ok(auth_str) = auth_header.to_str()
-        && let Some(token) = bearer_token(auth_str)
-        && config_manager.validate_api_token(token).await
-    {
-        debug!("Authentication successful: valid API bearer token");
+    if let Some(login) = authenticate(req).await {
+        depot.insert_typed(login);
         return;
     }
 
@@ -61,9 +72,6 @@ pub async fn developer_auth_middleware(
     res: &mut Response,
     ctrl: &mut FlowCtrl,
 ) {
-    let config_manager = get_config_manager();
-    let config = config_manager.get().await;
-
     match get_dev_mode_state().await {
         Ok(dev_state) => {
             if !dev_state.enabled {
@@ -83,7 +91,7 @@ pub async fn developer_auth_middleware(
         }
     }
 
-    if config.local_auth_mode == "noPassword" {
+    if get_config_manager().read(|c| c.local_auth_mode == "noPassword").await {
         warn!("Developer mode access denied: noPassword mode");
         res.status_code(StatusCode::FORBIDDEN);
         res.render(Json(json!({"error": "The resource is not available in noPassword mode"})));
@@ -94,10 +102,16 @@ pub async fn developer_auth_middleware(
     if let Some(auth_header) = req.headers().get("Authorization")
         && let Ok(auth_str) = auth_header.to_str()
         && let Some((_, password)) = extract_basic_auth(auth_str)
-        && config_manager.validate_password(&password).await
     {
-        debug!("Developer authentication successful: valid Basic Auth");
-        return;
+        match check_password(req, res, &password).await {
+            Ok(()) => return,
+            Err(e) if e.code == StatusCode::TOO_MANY_REQUESTS => {
+                res.render(e);
+                ctrl.skip_rest();
+                return;
+            }
+            Err(_) => {}
+        }
     }
 
     warn!("Developer authentication failed: invalid or missing Basic Auth");

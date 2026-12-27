@@ -1,4 +1,5 @@
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,8 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::time::{Duration, timeout};
 use tracing::{debug, error, info, trace, warn};
+
+use crate::config::persistence::write_atomic_secret;
 
 pub fn ping() -> Result<String> {
     Ok("pong".to_string())
@@ -55,22 +58,32 @@ pub fn reboot(params: RebootParams) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Files that say who may use the device, besides the config itself. Uploaded
+/// images, logs and the app stay.
+const FACTORY_RESET_FILES: &[&str] = &[
+    "/userdata/rustkvm/mqtt-config.toml",
+    "/userdata/rustkvm/serialCommandHistory.json",
+    SSH_KEY_FILE,
+    crate::config::DEV_MODE_FILE,
+];
+
 pub async fn factory_reset() -> Result<Value> {
     info!("Factory reset requested");
-    for path in ["/userdata/rustkvm/config.toml", "/userdata/rustkvm/mqtt-config.toml"] {
-        let _ = tokio::fs::remove_file(path).await;
+    for path in FACTORY_RESET_FILES {
+        if let Err(e) = tokio::fs::remove_file(path).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(anyhow!("failed to remove {path}: {e}"));
+        }
     }
-    Ok(Value::Null)
+    crate::web::sessions::LOGIN_SESSIONS.clear().await?;
+    crate::config::get_config_manager().factory_reset().await?;
+    reboot(RebootParams { force: false })
 }
 
 pub async fn reset_config() -> Result<Value> {
-    let config_manager = crate::config::get_config_manager();
-    config_manager
-        .update(|cfg| {
-            *cfg = crate::config::types::Config::default();
-        })
-        .await?;
-    info!("Configuration reset to default and saved");
+    crate::config::get_config_manager().reset_settings().await?;
+    info!("Settings reset to their defaults; password, API token and network kept");
     Ok(Value::Null)
 }
 
@@ -216,38 +229,23 @@ pub struct SshKeyParam {
 }
 
 pub async fn set_ssh_key_state(param: SshKeyParam) -> Result<Value> {
-    let ssh_key = param.ssh_key;
-    if !ssh_key.is_empty() {
-        crate::dev_mode::validate_ssh_key(&ssh_key)?;
-        tokio::fs::create_dir_all(SSH_KEY_DIR)
-            .await
-            .map_err(|e| anyhow!("failed to create SSH key directory: {}", e))?;
-        let dir_meta = tokio::fs::metadata(SSH_KEY_DIR)
-            .await
-            .map_err(|e| anyhow!("failed to stat SSH key directory: {}", e))?;
-        let mut dir_perm = dir_meta.permissions();
-        dir_perm.set_mode(0o700);
-        tokio::fs::set_permissions(SSH_KEY_DIR, dir_perm)
-            .await
-            .map_err(|e| anyhow!("failed to set SSH key directory permissions: {}", e))?;
-
-        tokio::fs::write(SSH_KEY_FILE, ssh_key.as_bytes())
-            .await
-            .map_err(|e| anyhow!("failed to write SSH key: {}", e))?;
-        let meta = tokio::fs::metadata(SSH_KEY_FILE)
-            .await
-            .map_err(|e| anyhow!("failed to stat SSH key file: {}", e))?;
-        let mut perm = meta.permissions();
-        perm.set_mode(0o600);
-        tokio::fs::set_permissions(SSH_KEY_FILE, perm)
-            .await
-            .map_err(|e| anyhow!("failed to set SSH key permissions: {}", e))?;
-    } else if let Err(e) = tokio::fs::remove_file(SSH_KEY_FILE).await
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(anyhow!("failed to remove SSH key file: {}", e));
+    let keys = param.ssh_key.trim();
+    if keys.is_empty() {
+        return match tokio::fs::remove_file(SSH_KEY_FILE).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(anyhow!("failed to remove SSH key file: {e}"))
+            }
+            _ => Ok(Value::Null),
+        };
     }
 
+    crate::dev_mode::validate_ssh_keys(keys)?;
+    // Written to a temp file and renamed: a cut-off write must not lock the
+    // owner out of SSH.
+    write_atomic_secret(Path::new(SSH_KEY_FILE), format!("{keys}\n").as_bytes()).await?;
+    tokio::fs::set_permissions(SSH_KEY_DIR, std::fs::Permissions::from_mode(0o700))
+        .await
+        .map_err(|e| anyhow!("failed to set SSH key directory permissions: {e}"))?;
     Ok(Value::Null)
 }
 

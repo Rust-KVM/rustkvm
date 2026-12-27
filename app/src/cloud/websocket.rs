@@ -205,6 +205,7 @@ impl CloudWebSocketClient {
 
     async fn create_cloud_webrtc_session(&self, request: WebRTCSessionRequest) -> Result<()> {
         use crate::web::get_global_app_state;
+        use crate::web::sessions::Login;
         use crate::webrtc::{SessionConfig, new_session};
 
         info!("Creating cloud WebRTC session");
@@ -215,6 +216,7 @@ impl CloudWebSocketClient {
             ice_servers: Some(request.ice_servers),
             local_ip: request.ip.and_then(|ip| ip.parse().ok()),
             is_cloud: true,
+            login: Login::Cloud,
             app_state: app_state.clone(),
         };
 
@@ -230,7 +232,7 @@ impl CloudWebSocketClient {
             anyhow::anyhow!("Failed to exchange SDP offer: {}", e)
         })?;
 
-        app_state.add_session(session.clone()).await;
+        app_state.add_session(session.clone()).await?;
         crate::webrtc::handle_session_takeover(app_state.clone(), &session.id).await;
 
         self.send_session_response(&answer, &session.id).await?;
