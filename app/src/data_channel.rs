@@ -127,11 +127,13 @@ pub async fn handle_upload_channel(channel: Arc<RTCDataChannel>) {
 
     let last_progress = Arc::new(Mutex::new(std::time::Instant::now()));
 
-    let ch_for_msg = channel.clone();
+    // Weak: the channel owns this handler, so a strong reference would keep
+    // every finished upload's channel alive.
+    let ch_for_msg = Arc::downgrade(&channel);
     let upload_id_for_msg = upload_id.clone();
     let last_for_msg = last_progress;
     channel.on_message(Box::new(move |msg: DataChannelMessage| {
-        let ch = ch_for_msg.clone();
+        let ch = ch_for_msg.upgrade();
         let upload_id = upload_id_for_msg.clone();
         let last = last_for_msg.clone();
         Box::pin(async move {
@@ -139,6 +141,7 @@ pub async fn handle_upload_channel(channel: Arc<RTCDataChannel>) {
                 warn!("failed to write upload chunk {}: {}", upload_id, e);
                 return;
             }
+            let Some(ch) = ch else { return };
 
             let mut should_send = false;
             {

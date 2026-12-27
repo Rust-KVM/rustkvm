@@ -91,7 +91,7 @@ main.rs                  # CLI → failsafe → tuning → time_sync (+periodic 
                          # → virtual media restore → jiggler → mqtt → mdns → web/cloud → serve
 lib.rs                   # module roots (see below)
 ├── cli.rs               # Clap arguments
-├── config/              # OnceCell<ConfigManager>, TOML at /userdata/rustkvm/config.toml (auto-migrates legacy JSON)
+├── config/              # OnceCell<ConfigManager>, TOML at /userdata/rustkvm/config.toml (auto-migrates legacy JSON; config.toml.bak = last good copy, used when it is damaged)
 │                        # api_token.rs: agent bearer token (create/revoke/getApiTokenState RPCs; only the sha256 is stored)
 ├── failsafe.rs          # Boot crash-log / env-var / .enablefailsafe trigger + RPC + broadcast event
 ├── api/                 # JSON-RPC 2.0
