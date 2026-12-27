@@ -91,6 +91,16 @@ impl VideoConfig {
         }
     }
 
+    /// The encoder's GOP length in frames.
+    pub fn gop(&self) -> i32 {
+        match (self.gop_size, self.encoder) {
+            (Some(gop), _) if gop < 0 => self.fps as i32,
+            (Some(gop), _) => gop,
+            (None, crate::cli::VideoEncoder::H264) => H264_GOP,
+            (None, crate::cli::VideoEncoder::H265) => self.fps as i32 * H265_GOP_SECONDS,
+        }
+    }
+
     /// This configuration with its bitrates scaled by the viewer's stream
     /// quality factor; 1.0 leaves them as configured.
     pub fn with_stream_quality(mut self, factor: f64) -> Self {
@@ -126,12 +136,15 @@ impl AudioConfig {
     }
 }
 
-/// Seconds between periodic IDRs when no GOP is configured. A 4K IDR is
-/// several hundred KB and takes ~25 ms to send, so the frames behind it arrive
-/// late; at one IDR per second that is a visible hitch every second (measured
-/// on the T6: frame-gap p99 46 ms at 1 s, 16.6 ms at 10 s). Viewers that lose
-/// a frame ask for an IDR with a PLI, so a long GOP does not delay recovery.
-const GOP_SECONDS: i32 = 10;
+/// H.264 GOP length when none is configured, five minutes at 60 fps. A 4K IDR
+/// takes 25 to 100 ms to send, so the frames behind it arrive late: every
+/// periodic IDR is a visible hitch. Nothing waits for one: new viewers, viewers
+/// that lose a frame (PLI) and [`FrameGate`] all request their own.
+const H264_GOP: i32 = 18_000;
+
+/// The same for H.265, whose keyframes are not recognised in the bitstream: a
+/// dropped frame stays visible until the next periodic IDR.
+const H265_GOP_SECONDS: i32 = 10;
 
 /// Minimum spacing of keyframes forced by viewer requests (PLI/FIR), so one
 /// misbehaving client cannot make the encoder emit nothing but IDRs.
@@ -216,8 +229,8 @@ impl VideoPipeline {
 
         // Gates the encoder: while nobody is watching it drops raw frames so the
         // hardware encoder and its output thread sit idle. Sticky events (caps)
-        // still pass, so the encoder stays negotiated and video state, dynamic
-        // GOP and the screenshot probe keep working. Starts closed.
+        // still pass, so the encoder stays negotiated and video state and the
+        // screenshot probe keep working. Starts closed.
         let valve = gst::ElementFactory::make("valve")
             .name("encode_valve")
             .property_from_str("drop-mode", "forward-sticky-events")
@@ -232,6 +245,7 @@ impl VideoPipeline {
             .name(encoder_name)
             .property_from_str("rc-mode", config.rc_mode.as_gst_str())
             .property_from_str("level", &config.level)
+            .property("gop", config.gop())
             .property("bps", config.bitrate)
             .property("bps-max", config.max_bitrate);
 
@@ -242,10 +256,6 @@ impl VideoPipeline {
         let encoder = encoder_builder
             .build()
             .with_context(|| format!("Failed to create {}", encoder_name))?;
-
-        if let Some(gop) = config.gop_size {
-            encoder.set_property("gop", gop);
-        }
 
         let keyframe_requested_at: Arc<parking_lot::Mutex<Option<std::time::Instant>>> =
             Arc::default();
@@ -362,40 +372,11 @@ impl VideoPipeline {
         );
 
         let running = Arc::new(AtomicBool::new(false));
-        let encoder_for_state = encoder.clone();
-
-        if config.gop_size.is_none() {
-            let encoder_clone = encoder;
-            let pipeline_weak = pipeline.downgrade();
-
-            tokio::spawn(async move {
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-                tokio::task::spawn_blocking(move || {
-                    if let Some(_pipeline) = pipeline_weak.upgrade()
-                        && let Some(src_pad) = encoder_clone.static_pad("sink")
-                        && let Some(caps) = src_pad.current_caps()
-                        && let Ok(info) = gst_video::VideoInfo::from_caps(&caps)
-                    {
-                        let fps = info.fps();
-                        let gop = (fps.numer() / fps.denom().max(1)).max(1) * GOP_SECONDS;
-                        encoder_clone.set_property("gop", gop);
-                        info!(
-                            "Set dynamic GOP to {} based on source {:.1}fps",
-                            gop,
-                            fps.numer() as f64 / fps.denom() as f64
-                        );
-                    }
-                })
-                .await
-                .ok();
-            });
-        }
 
         Ok(Self {
             pipeline,
             appsink,
-            encoder: encoder_for_state,
+            encoder,
             valve,
             running,
             bus_watcher: parking_lot::Mutex::new(None),
