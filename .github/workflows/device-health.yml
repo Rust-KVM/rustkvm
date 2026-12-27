@@ -46,9 +46,10 @@ jobs:
             exit 0
           fi
           echo "PROBE=1" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.PROBE == '1'
         with:
+          persist-credentials: false
           submodules: false
       - name: Install system libraries
         if: env.PROBE == '1'
@@ -59,7 +60,7 @@ jobs:
       - name: Install nightly toolchain
         if: env.PROBE == '1'
         uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: env.PROBE == '1'
       - name: Stub frontend dist
         if: env.PROBE == '1'
