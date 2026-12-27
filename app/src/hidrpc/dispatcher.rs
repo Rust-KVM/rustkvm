@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
 use once_cell::sync::Lazy;
@@ -29,17 +29,29 @@ static DISPATCHER: Lazy<Mutex<DispatcherState>> =
 static MACRO_LANE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Bumped by an explicit cancel: drops the running macro and every queued one.
 static CANCEL_ALL_EPOCH: AtomicU64 = AtomicU64::new(0);
-/// Bumped when the web UI's data channel closes: drops only macros it started.
+/// Bumped when the web UI's data channel closes or another session's channel
+/// replaces it: drops only macros it started.
 static CHANNEL_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 pub fn install_reliable_channel(ch: Arc<RTCDataChannel>) {
-    DISPATCHER.lock().reliable_channel = Some(ch);
+    let mut s = DISPATCHER.lock();
+    drop_channel_macros(&s);
+    s.reliable_channel = Some(ch);
     info!("hidrpc reliable channel installed");
 }
 
-pub fn clear_reliable_channel() {
+/// Forgets a channel that closed. A no-op when a newer session's channel has
+/// already replaced it: the old session closes after the new one connected.
+pub fn clear_reliable_channel(closed: &Weak<RTCDataChannel>) {
     let mut s = DISPATCHER.lock();
+    if !s.reliable_channel.as_ref().is_some_and(|ch| Arc::as_ptr(ch) == closed.as_ptr()) {
+        return;
+    }
     s.reliable_channel = None;
+    drop_channel_macros(&s);
+}
+
+fn drop_channel_macros(s: &DispatcherState) {
     CHANNEL_EPOCH.fetch_add(1, Ordering::SeqCst);
     if let Some((token, true)) = &s.running_macro {
         token.cancel();

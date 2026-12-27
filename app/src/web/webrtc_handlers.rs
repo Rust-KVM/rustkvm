@@ -39,15 +39,21 @@ pub(super) async fn handle_webrtc_session(
             StatusError::internal_server_error().brief(format!("Failed to create session: {e}"))
         })?;
 
-    let answer = session.exchange_offer(&request.sd, true).await.map_err(|e| {
-        warn!("Failed to exchange offer: {}", e);
-        StatusError::internal_server_error().brief(format!("Failed to exchange offer: {e}"))
-    })?;
+    // Stored before the offer is applied: only removing a stored session closes
+    // its peer connection, which otherwise keeps running after a bad offer.
+    app_state.add_session(session.clone()).await;
+
+    let answer = match session.exchange_offer(&request.sd, true).await {
+        Ok(answer) => answer,
+        Err(e) => {
+            warn!("Failed to exchange offer: {}", e);
+            app_state.remove_session(&session.id).await;
+            return Err(StatusError::internal_server_error()
+                .brief(format!("Failed to exchange offer: {e}")));
+        }
+    };
 
     info!("WebRTC session created successfully with id: {}", session.id);
-
-    app_state.add_session(session.clone()).await;
-    webrtc::handle_session_takeover(app_state, &session.id).await;
 
     Ok(Json(WebRTCSessionResponse { sd: answer }))
 }
@@ -177,8 +183,6 @@ async fn handle_webrtc_websocket_message(
                     let response = serde_json::json!({ "type": "answer", "data": answer });
                     ws.send(Message::text(response.to_string())).await?;
                     info!("WebRTC session created for connection {}, answer sent", connection_id);
-
-                    webrtc::handle_session_takeover(app_state.clone(), connection_id).await;
                 }
                 Err(e) => {
                     warn!("Failed to exchange offer: {}", e);

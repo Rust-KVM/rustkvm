@@ -58,9 +58,17 @@ pub async fn set_audio_enabled(enabled: bool) {
 /// Runs audio capture exactly while it is enabled and a viewer has an audio
 /// track attached.
 async fn sync_audio_active() {
-    let wanted = is_audio_enabled() && AUDIO_SINK.read().is_some();
     if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
-        manager.set_audio_active(wanted);
+        manager.set_audio_active(is_audio_enabled() && AUDIO_SINK.read().is_some());
+    }
+}
+
+/// Runs the encoder exactly while a viewer has a video track attached. The
+/// sink is read under the pipeline lock, so when one session ends while
+/// another starts, whichever call comes last still sees the final state.
+async fn sync_encoding_active() {
+    if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
+        manager.set_encoding_active(VIDEO_SINK.read().is_some());
     }
 }
 
@@ -205,6 +213,7 @@ pub async fn set_h264_profile(profile: H264Profile) {
 /// viewer is requested once its connection is fully up (see webrtc.rs).
 pub async fn attach_webrtc_sink(track: Arc<TrackLocalStaticSample>) {
     *VIDEO_SINK.write() = Some(track);
+    sync_encoding_active().await;
 }
 
 pub async fn attach_audio_sink(track: Arc<TrackLocalStaticSample>) {
@@ -212,17 +221,28 @@ pub async fn attach_audio_sink(track: Arc<TrackLocalStaticSample>) {
     sync_audio_active().await;
 }
 
-pub async fn detach_webrtc_sink() {
-    *VIDEO_SINK.write() = None;
-    *AUDIO_SINK.write() = None;
-    set_encoding_active(false).await;
+/// Stops sending to the tracks of a session that ended. Tracks that a newer
+/// session has already replaced are left alone: a reload closes the old session
+/// while the new one connects, and must not cut off the new one's picture.
+pub async fn detach_sinks(
+    video: Option<&Arc<TrackLocalStaticSample>>,
+    audio: Option<&Arc<TrackLocalStaticSample>>,
+) {
+    clear_sink(&VIDEO_SINK, video);
+    clear_sink(&AUDIO_SINK, audio);
+    sync_encoding_active().await;
     sync_audio_active().await;
 }
 
-/// Encoding only runs while a session has a video track attached.
-pub async fn set_encoding_active(active: bool) {
-    if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
-        manager.set_encoding_active(active);
+fn clear_sink(
+    sink: &parking_lot::RwLock<Option<Arc<TrackLocalStaticSample>>>,
+    ended: Option<&Arc<TrackLocalStaticSample>>,
+) {
+    let mut current = sink.write();
+    if let (Some(track), Some(ended)) = (current.as_ref(), ended)
+        && Arc::ptr_eq(track, ended)
+    {
+        *current = None;
     }
 }
 
