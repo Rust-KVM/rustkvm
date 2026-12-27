@@ -14,6 +14,7 @@ mod device;
 mod pprof;
 mod ratelimit;
 mod routes;
+pub mod static_files;
 mod storage;
 mod types;
 mod webrtc_handlers;
@@ -41,7 +42,7 @@ pub async fn init() -> Result<JoinHandle<()>> {
         .push(routes::init_protected_routes().await?)
         .push(routes::init_public_routes().await?)
         .push(routes::init_developer_routes().await?)
-        .push(routes::init_static_routes().await?);
+        .push(static_files::router());
 
     let doc = OpenApi::new("rustkvm api", "0.0.1").merge_router(&app);
 

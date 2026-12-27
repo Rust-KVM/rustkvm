@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use futures::future::join3;
 use gloo_timers::callback::Timeout;
 use leptos::html;
 use leptos::prelude::*;
@@ -96,11 +97,13 @@ pub fn App() -> impl IntoView {
 
     Effect::new(move |_| {
         spawn_local(async move {
-            let setup_done = rest::is_setup().await;
+            // Asked together: one round trip before the page can connect.
+            let (setup_done, login, open) =
+                join3(rest::is_setup(), rest::auth_required(), rest::no_password()).await;
             is_setup.set(setup_done);
             if setup_done {
-                needs_login.set(rest::auth_required().await);
-                no_password.set(rest::no_password().await);
+                needs_login.set(login);
+                no_password.set(open);
             }
             checking.set(false);
             // Nothing to choose on the connect card: go straight to the screen.

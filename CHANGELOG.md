@@ -41,6 +41,8 @@ the first release, `0.1.0`.
 - The project is split into a Cargo workspace (`app`, `rkvm-core`, `rkvm-net`,
   `rkvm-proto`) with a modular application layout.
 - DHCP lease renewal no longer blocks the RPC handler ([#27]).
+- The web UI loads faster: its WASM is 22% smaller, and browsers keep its files until the
+  next firmware instead of asking for each one on every visit.
 
 ### Removed
 
