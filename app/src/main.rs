@@ -187,9 +187,10 @@ async fn run(
 
     tuning::apply_rk3588_tuning().await;
 
-    // In the background: without Internet access it takes up to 18 s to give up,
-    // and after a crash the armed watchdog is not fed until further below.
-    rkvm_core::time_sync::spawn_periodic_resync(Duration::from_secs(3600));
+    if let Err(e) = rkvm_core::time_sync::sync_time_once().await {
+        warn!("Time sync failed (non-fatal if clock already correct): {}", e);
+    }
+    rkvm_core::time_sync::spawn_periodic_resync(tokio::time::Duration::from_secs(3600));
 
     config::init_config().await?;
     apply_saved_log_level(cli).await;
@@ -197,7 +198,7 @@ async fn run(
     if let Err(e) = network::init_network(&cli.network.mdns_hostname).await {
         warn!("Failed to apply system hostname: {}", e);
     }
-    network::spawn_state_monitor(Duration::from_secs(30));
+    network::spawn_state_monitor(tokio::time::Duration::from_secs(30));
 
     let path_warnings = config::validate_hardware_paths().await;
     if !path_warnings.is_empty() {
