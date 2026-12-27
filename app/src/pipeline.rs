@@ -160,6 +160,8 @@ pub struct VideoPipeline {
     bus_watcher: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     raw_frame_waiters: Arc<RawFrameWaiters>,
     raw_frame_requested: Arc<AtomicBool>,
+    /// Asks the encoder input probe to make the next frame an IDR.
+    keyframe_wanted: Arc<AtomicBool>,
     /// When the oldest unanswered keyframe request was made; the encoder
     /// output probe logs how long it took to produce the keyframe.
     keyframe_requested_at: Arc<parking_lot::Mutex<Option<std::time::Instant>>>,
@@ -291,6 +293,30 @@ impl VideoPipeline {
             },
         );
 
+        // MPP starts a new GOP with an IDR whenever the GOP length changes, so
+        // flipping its lowest bit yields exactly one. The plugin's own
+        // force-key-unit handling switches the GOP to 1 and back: two changes,
+        // so two IDRs, plus one for every frame in between. Done here, on the
+        // streaming thread, because two flips before a frame is encoded would
+        // cancel out.
+        let keyframe_wanted = Arc::new(AtomicBool::new(false));
+        let probe_wanted = keyframe_wanted.clone();
+        encoder.static_pad("sink").context("Encoder has no sink pad")?.add_probe(
+            gst::PadProbeType::BUFFER,
+            move |pad, _info| {
+                if probe_wanted.swap(false, Ordering::AcqRel)
+                    && let Some(encoder) = pad.parent_element()
+                {
+                    let gop = encoder.property::<i32>("gop");
+                    // With a GOP of 1 every frame is an IDR already.
+                    if gop > 1 {
+                        encoder.set_property("gop", gop ^ 1);
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            },
+        );
+
         let parser_name = config.encoder.parser_element_name();
         let parser = gst::ElementFactory::make(parser_name)
             .property("config-interval", -1i32)
@@ -382,6 +408,7 @@ impl VideoPipeline {
             bus_watcher: parking_lot::Mutex::new(None),
             raw_frame_waiters,
             raw_frame_requested,
+            keyframe_wanted,
             keyframe_requested_at,
             keyframe_forced_at: parking_lot::Mutex::new(None),
             capture_src: v4l2src,
@@ -996,19 +1023,10 @@ impl PipelineManager {
         })
     }
 
-    /// Requests an IDR from the encoder.
-    ///
-    /// The request carries the current running time. An "as soon as possible"
-    /// request (no running time) only works once per pipeline: GstVideoEncoder
-    /// keeps it pending until the encoder outputs a frame flagged as a sync
-    /// point, which the MPP encoder never does, and while one is pending it
-    /// ignores every later ASAP request. Timed requests are only compared with
-    /// the last forced request, so each one goes through.
+    /// Requests an IDR from the encoder for a viewer that lost a frame.
     ///
     /// Requests are skipped while an earlier one is still waiting for its IDR
-    /// (up to a GOP), so a burst of browser PLIs costs one keyframe, and so
-    /// the encoder's never-cleared request queue grows by a few entries per
-    /// session rather than per PLI.
+    /// (up to a second), so a burst of browser PLIs costs one keyframe.
     pub fn force_keyframe(&self) {
         {
             let requested_at = self.video.keyframe_requested_at.lock();
@@ -1034,15 +1052,8 @@ impl PipelineManager {
     pub fn force_keyframe_now(&self) {
         *self.video.keyframe_forced_at.lock() = Some(std::time::Instant::now());
         self.video.keyframe_requested_at.lock().get_or_insert_with(std::time::Instant::now);
-        let mut builder = gst_video::UpstreamForceKeyUnitEvent::builder().all_headers(true);
-        if let Some(running_time) = self.video.encoder.current_running_time() {
-            builder = builder.running_time(running_time);
-        }
-        let handled = self.video.encoder.send_event(builder.build());
-        info!(handled, "keyframe requested");
-        if !handled {
-            warn!("force-keyframe event was not handled by encoder");
-        }
+        self.video.keyframe_wanted.store(true, Ordering::Release);
+        info!("keyframe requested");
     }
 
     /// Resumes encoding for a viewer (with a keyframe so it can decode at once)
