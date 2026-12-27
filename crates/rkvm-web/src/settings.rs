@@ -85,6 +85,8 @@ pub fn Settings(
     let mqtt_pass = RwSignal::new(String::new());
     let mqtt_topic = RwSignal::new("rustkvm".to_string());
     let mqtt_msg = RwSignal::new(String::new());
+    // Holds the options this page does not show (TLS, discovery, actions), so saving keeps them.
+    let mqtt_loaded = RwSignal::new(Value::Null);
 
     let old_pw = RwSignal::new(String::new());
     let new_pw = RwSignal::new(String::new());
@@ -190,6 +192,7 @@ pub fn Settings(
                         mqtt_user.set(json_str(&v, "username"));
                         mqtt_pass.set(json_str(&v, "password"));
                         mqtt_topic.set(json_str(&v, "base_topic"));
+                        mqtt_loaded.set(v);
                     }
                 }),
             ];
@@ -370,6 +373,9 @@ pub fn Settings(
     };
 
     let save_mqtt = move |_| {
+        let kept = |key: &str, default: bool| {
+            mqtt_loaded.with_untracked(|v| v.get(key).and_then(Value::as_bool).unwrap_or(default))
+        };
         fire_status(
             rpc,
             "setMqttSettings",
@@ -380,10 +386,10 @@ pub fn Settings(
                 "username": mqtt_user.get(),
                 "password": mqtt_pass.get(),
                 "base_topic": mqtt_topic.get(),
-                "use_tls": false,
-                "tls_insecure": false,
-                "enable_ha_discovery": true,
-                "enable_actions": false,
+                "use_tls": kept("use_tls", false),
+                "tls_insecure": kept("tls_insecure", false),
+                "enable_ha_discovery": kept("enable_ha_discovery", true),
+                "enable_actions": kept("enable_actions", false),
             }}),
             mqtt_msg,
             tr("MQTT 设置已保存", "MQTT settings saved"),

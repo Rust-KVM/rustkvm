@@ -1,10 +1,16 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use tracing::debug;
 
-use super::types::{AtxState, DcPowerState, MqttSystemState, MqttVideoState};
-use crate::power;
+use super::types::{MqttNetworkState, MqttSystemState, MqttVideoState, MqttVirtualMediaState};
+pub(super) use crate::hardware::jiggler::set_jiggler_state;
+use crate::hardware::usb::storage;
+pub(super) use crate::hardware::usb::storage::unmount_image;
+use crate::hardware::usb::storage::{VirtualMediaMode, VirtualMediaSource};
+use crate::power::{self, AtxState, DcPowerState};
+
+/// The choice that unmounts the current image, and the state while nothing is mounted.
+pub(super) const NO_MEDIA: &str = "-- no media --";
 
 pub(super) async fn set_dc_power_state(on: bool) -> Result<()> {
     tokio::task::spawn_blocking(move || power::dc::set_dc_power_state(on))
@@ -32,16 +38,7 @@ pub(super) async fn press_atx_reset_button(duration: Duration) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("join error: {e}"))?
 }
 
-pub(super) fn set_jiggler_state(enabled: bool) -> Result<()> {
-    tokio::spawn(async move {
-        if let Err(e) = crate::hardware::jiggler::set_jiggler_state(enabled).await {
-            tracing::warn!("Failed to set jiggler state from MQTT: {}", e);
-        }
-    });
-    Ok(())
-}
-
-pub(super) fn reboot_device() -> Result<()> {
+pub(super) fn reboot_device() {
     tokio::spawn(async {
         crate::api::broadcast_will_reboot("mqtt_command").await;
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -49,40 +46,14 @@ pub(super) fn reboot_device() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(5)).await;
         std::process::exit(0);
     });
-    Ok(())
 }
 
-pub(super) fn trigger_ota_update() -> Result<()> {
-    debug!("triggerOTAUpdate — OTA not yet implemented (no auto-update channel)");
-    Ok(())
-}
-
-pub(super) fn unmount_image() -> Result<()> {
-    tokio::spawn(async {
-        if let Err(e) = crate::hardware::usb::storage::unmount_image().await {
-            tracing::warn!("MQTT unmount_image failed: {}", e);
-        }
-    });
-    Ok(())
-}
-
-pub(super) fn mount_with_storage(name: &str) -> Result<()> {
-    let name = name.to_string();
-    tokio::spawn(async move {
-        if let Err(e) = crate::hardware::usb::storage::mount_with_storage(
-            &name,
-            crate::hardware::usb::storage::VirtualMediaMode::Disk,
-        )
-        .await
-        {
-            tracing::warn!("MQTT mount_with_storage('{}') failed: {}", name, e);
-        }
-    });
-    Ok(())
+pub(super) async fn mount_with_storage(name: &str) -> Result<()> {
+    storage::mount_with_storage(name, VirtualMediaMode::Disk).await
 }
 
 pub(super) fn is_virtual_media_mounted() -> bool {
-    crate::hardware::usb::storage::get_virtual_media_state().is_some()
+    storage::get_virtual_media_state().is_some()
 }
 
 pub(super) fn get_dc_state() -> DcPowerState {
@@ -115,27 +86,16 @@ pub(super) async fn is_jiggler_enabled() -> bool {
     crate::hardware::jiggler::get_jiggler_state().await
 }
 
-pub(super) async fn get_active_sessions() -> u32 {
+pub(super) fn get_active_sessions() -> u32 {
     crate::webrtc::get_active_session_count()
 }
 
-pub(super) async fn get_network_state() -> (String, String) {
-    let ip = get_local_ip().unwrap_or_default();
-    let hostname = get_hostname().await;
-    (ip, hostname)
+pub(super) async fn get_network_state() -> MqttNetworkState {
+    MqttNetworkState { ip_address: get_local_ip(), hostname: get_hostname().await }
 }
 
-fn get_local_ip() -> Option<String> {
-    if let Ok(ifaces) = if_addrs::get_if_addrs() {
-        for iface in ifaces {
-            if !iface.is_loopback()
-                && let if_addrs::IfAddr::V4(v4) = iface.addr
-            {
-                return Some(v4.ip.to_string());
-            }
-        }
-    }
-    None
+fn get_local_ip() -> String {
+    rkvm_net::local_ip::local_ip().map(|ip| ip.to_string()).unwrap_or_default()
 }
 
 async fn get_hostname() -> String {
@@ -185,63 +145,32 @@ pub(super) async fn get_system_state() -> MqttSystemState {
         }
     }
 
-    let images_dir = "/userdata/rustkvm/images";
-    // SAFETY: `path` is a valid NUL-terminated C string that outlives the call, and
-    // `stat` is a correctly-sized, zero-initialised `statfs` that the kernel fills
-    // in. Its fields are only read after `statfs` returns 0 (success).
-    unsafe {
-        let mut stat: libc::statfs = std::mem::zeroed();
-        let path = std::ffi::CString::new(images_dir).unwrap_or_default();
-        if libc::statfs(path.as_ptr(), &mut stat) == 0 {
-            let total = stat.f_blocks as u64 * stat.f_bsize as u64;
-            let free = stat.f_bfree as u64 * stat.f_bsize as u64;
-            state.storage_used = (total - free) as i64;
-            state.storage_free = free as i64;
-        }
+    if let Ok(space) = storage::get_storage_space().await {
+        state.storage_used = space.bytes_used;
+        state.storage_free = space.bytes_free;
     }
 
     state
 }
 
-pub(super) fn get_virtual_media_mount_info() -> (String, String) {
-    use crate::hardware::usb::storage::{
-        VirtualMediaMode, VirtualMediaSource, get_virtual_media_state,
+pub(super) fn get_virtual_media_state() -> MqttVirtualMediaState {
+    let Some(media) = storage::get_virtual_media_state() else {
+        return MqttVirtualMediaState { mounted_image: NO_MEDIA.to_string(), source: "none" };
     };
-    match get_virtual_media_state() {
-        None => ("-- no media --".to_string(), "none".to_string()),
-        Some(s) => {
-            let name = s.filename.unwrap_or_else(|| s.url.unwrap_or_default());
-            let mode = match (s.source, s.mode) {
-                (_, VirtualMediaMode::CDROM) => "cdrom",
-                (VirtualMediaSource::Storage, VirtualMediaMode::Disk) => "disk",
-                (VirtualMediaSource::HTTP, _) => "http",
-                (VirtualMediaSource::WebRTC, _) => "webrtc",
-            };
-            (name, mode.to_string())
-        }
+    let source = match (media.source, media.mode) {
+        (_, VirtualMediaMode::CDROM) => "cdrom",
+        (VirtualMediaSource::Storage, VirtualMediaMode::Disk) => "disk",
+        (VirtualMediaSource::HTTP, _) => "http",
+        (VirtualMediaSource::WebRTC, _) => "webrtc",
+    };
+    MqttVirtualMediaState {
+        mounted_image: media.filename.or(media.url).unwrap_or_default(),
+        source,
     }
 }
 
 pub(super) fn get_installed_version() -> String {
     crate::version::built_app_version().to_string()
-}
-
-pub(super) struct UpdateStatus {
-    pub(super) installed_version: String,
-    pub(super) latest_version: String,
-    pub(super) update_available: bool,
-}
-
-pub(super) fn get_update_status() -> Option<UpdateStatus> {
-    None
-}
-
-pub(super) fn is_ota_updating() -> bool {
-    false
-}
-
-pub(super) fn get_ota_progress() -> f32 {
-    0.0
 }
 
 pub(super) async fn get_active_extension() -> String {
@@ -253,12 +182,10 @@ pub(super) fn get_current_atx_state() -> AtxState {
 }
 
 pub(super) fn get_network_config_url() -> String {
-    let ip = get_local_ip().unwrap_or_default();
-    if ip.is_empty() {
-        return String::new();
+    match get_local_ip() {
+        ip if ip.is_empty() => ip,
+        ip => format!("http://{ip}"),
     }
-    let scheme = "http";
-    format!("{}://{}", scheme, ip)
 }
 
 pub(super) fn get_sw_version_string() -> String {
@@ -266,7 +193,7 @@ pub(super) fn get_sw_version_string() -> String {
 }
 
 pub(super) async fn get_available_images() -> Vec<String> {
-    let mut options = vec!["-- no media --".to_string()];
+    let mut options = vec![NO_MEDIA.to_string()];
     let images_dir = "/userdata/rustkvm/images";
     if let Ok(mut entries) = tokio::fs::read_dir(images_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {

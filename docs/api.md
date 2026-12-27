@@ -210,6 +210,15 @@ enabled the device announces itself under `homeassistant/…/rustkvm_<device id>
 - switch: DC power
 - sensors: DC voltage, current, power
 
+Buttons and switches need `enable_actions`; without it they show up as read-only sensors
+or not at all. Commands run only while the device is connected: the broker does not keep
+them while it is offline, and retained commands are ignored.
+
+`use_tls` encrypts the connection and checks the broker's certificate against the system
+CA list; `tls_insecure` skips that check for a self-signed certificate. The TLS port is
+usually 8883. `testMqttConnection` logs in to the broker and publishes nothing. The stored
+password is reused only for the broker address it was saved with.
+
 ## Prometheus metrics
 
 `GET /metrics` (public) exports:

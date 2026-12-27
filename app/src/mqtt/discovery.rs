@@ -1,547 +1,589 @@
+use serde::Serialize;
 use tracing::info;
 
-use super::manager::MqttManager;
-use super::stubs::{
-    get_active_extension, get_available_images, get_dc_state, get_network_config_url,
-    get_sw_version_string,
+use super::device::{
+    get_active_extension, get_dc_state, get_network_config_url, get_sw_version_string,
 };
-use super::types::{HaDevice, HaDiscoveryPayload};
+use super::manager::MqttManager;
+use super::publish::virtual_media_options;
+
+/// One Home Assistant entity. `state` and `command` are topics below the device's base
+/// topic; an empty field is left out of the discovery message.
+#[derive(Clone, Copy)]
+struct Entity {
+    component: &'static str,
+    id: &'static str,
+    /// Set only where the read-only form of a control has a different unique id.
+    unique_id: &'static str,
+    name: &'static str,
+    state: &'static str,
+    value: &'static str,
+    command: &'static str,
+    attributes: &'static str,
+    device_class: &'static str,
+    unit: &'static str,
+    state_class: &'static str,
+    icon: &'static str,
+    category: &'static str,
+    release_url: &'static str,
+    /// Registered in Home Assistant, but switched off until the user enables it.
+    disabled: bool,
+}
+
+const fn entity(component: &'static str, id: &'static str, name: &'static str) -> Entity {
+    Entity {
+        component,
+        id,
+        unique_id: id,
+        name,
+        state: "",
+        value: "",
+        command: "",
+        attributes: "",
+        device_class: "",
+        unit: "",
+        state_class: "",
+        icon: "",
+        category: "",
+        release_url: "",
+        disabled: false,
+    }
+}
+
+const fn sensor(
+    id: &'static str,
+    name: &'static str,
+    state: &'static str,
+    value: &'static str,
+) -> Entity {
+    Entity { state, value, ..entity("sensor", id, name) }
+}
+
+const fn binary_sensor(
+    id: &'static str,
+    name: &'static str,
+    state: &'static str,
+    value: &'static str,
+) -> Entity {
+    Entity { state, value, ..entity("binary_sensor", id, name) }
+}
+
+/// An entity that takes commands. While actions are disabled its read-only form is
+/// published instead; that is another Home Assistant component, so the unused one is removed.
+struct Control {
+    active: Entity,
+    read_only: Option<Entity>,
+}
+
+const STATUS: &[Entity] = &[
+    Entity {
+        device_class: "connectivity",
+        ..binary_sensor("online", "Online", "status", "{{ 'ON' if value_json.online else 'OFF' }}")
+    },
+    Entity {
+        device_class: "connectivity",
+        icon: "mdi:video-input-hdmi",
+        ..binary_sensor(
+            "video_signal",
+            "Video Signal",
+            "video/state",
+            "{{ 'ON' if value_json.ready else 'OFF' }}",
+        )
+    },
+    Entity {
+        icon: "mdi:monitor",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor(
+            "video_resolution",
+            "Video Resolution",
+            "video/state",
+            "{{ value_json.width }}x{{ value_json.height }}",
+        )
+    },
+    Entity {
+        unit: "fps",
+        state_class: "measurement",
+        icon: "mdi:speedometer",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor("video_fps", "Video FPS", "video/state", "{{ value_json.fps | round(1) }}")
+    },
+    Entity {
+        device_class: "connectivity",
+        icon: "mdi:cloud",
+        category: "diagnostic",
+        ..binary_sensor(
+            "cloud_connected",
+            "Cloud Connected",
+            "cloud/state",
+            "{{ 'ON' if value_json.connected else 'OFF' }}",
+        )
+    },
+    Entity {
+        icon: "mdi:account-multiple",
+        state_class: "measurement",
+        ..sensor(
+            "active_sessions",
+            "Active Sessions",
+            "sessions/state",
+            "{{ value_json.active_sessions }}",
+        )
+    },
+    Entity {
+        device_class: "connectivity",
+        icon: "mdi:usb",
+        ..binary_sensor(
+            "usb_state",
+            "USB Connected",
+            "usb/state",
+            "{{ 'ON' if value_json.state == 'configured' else 'OFF' }}",
+        )
+    },
+    Entity {
+        icon: "mdi:ip-network",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor("ip_address", "IP Address", "network/state", "{{ value_json.ip_address }}")
+    },
+    Entity {
+        icon: "mdi:dns",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor("hostname", "Hostname", "network/state", "{{ value_json.hostname }}")
+    },
+    Entity {
+        state_class: "measurement",
+        icon: "mdi:chip",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor("cpu_load", "CPU Load", "system/state", "{{ value_json.cpu_load | round(2) }}")
+    },
+    Entity {
+        device_class: "temperature",
+        unit: "°C",
+        state_class: "measurement",
+        category: "diagnostic",
+        ..sensor(
+            "temperature",
+            "Temperature",
+            "system/state",
+            "{{ value_json.temperature | round(1) }}",
+        )
+    },
+    Entity {
+        unit: "MB",
+        icon: "mdi:memory",
+        state_class: "measurement",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor(
+            "memory_used",
+            "Memory Used",
+            "system/state",
+            "{{ (value_json.memory_used / 1048576) | round(1) }}",
+        )
+    },
+    Entity {
+        device_class: "data_size",
+        unit: "MB",
+        state_class: "measurement",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor(
+            "storage_used",
+            "Storage Used",
+            "system/state",
+            "{{ (value_json.storage_used / 1048576) | round(1) }}",
+        )
+    },
+    Entity {
+        device_class: "data_size",
+        unit: "MB",
+        state_class: "measurement",
+        category: "diagnostic",
+        disabled: true,
+        ..sensor(
+            "storage_free",
+            "Storage Free",
+            "system/state",
+            "{{ (value_json.storage_free / 1048576) | round(1) }}",
+        )
+    },
+];
+
+const VIRTUAL_MEDIA_SENSOR: Entity = Entity {
+    icon: "mdi:disc",
+    attributes: "{{ {'source': value_json.source} | tojson }}",
+    ..sensor(
+        "virtual_media",
+        "Virtual Media",
+        "virtual_media/state",
+        "{{ value_json.mounted_image }}",
+    )
+};
+const VIRTUAL_MEDIA: Control = Control {
+    active: Entity { component: "select", command: "virtual_media/set", ..VIRTUAL_MEDIA_SENSOR },
+    read_only: Some(VIRTUAL_MEDIA_SENSOR),
+};
+
+const JIGGLER_SENSOR: Entity = Entity {
+    icon: "mdi:mouse",
+    ..binary_sensor(
+        "jiggler",
+        "Mouse Jiggler",
+        "jiggler/state",
+        "{{ 'ON' if value_json.enabled else 'OFF' }}",
+    )
+};
+const JIGGLER: Control = Control {
+    active: Entity { component: "switch", command: "jiggler/set", ..JIGGLER_SENSOR },
+    read_only: Some(JIGGLER_SENSOR),
+};
+
+const REBOOT: Control = button(Entity {
+    command: "reboot/set",
+    device_class: "restart",
+    icon: "mdi:restart",
+    category: "config",
+    ..entity("button", "reboot", "Reboot")
+});
+
+const FIRMWARE: Entity = Entity {
+    device_class: "firmware",
+    category: "config",
+    state: "update/state",
+    release_url: "https://github.com/Rust-KVM/rustkvm/releases",
+    ..entity("update", "firmware", "Firmware")
+};
+
+const ATX_LEDS: &[Entity] = &[
+    Entity {
+        icon: "mdi:led-on",
+        ..binary_sensor(
+            "power_led",
+            "ATX Power LED",
+            "atx/state",
+            "{{ 'ON' if value_json.power else 'OFF' }}",
+        )
+    },
+    Entity {
+        icon: "mdi:harddisk",
+        ..binary_sensor(
+            "hdd_led",
+            "ATX HDD LED",
+            "atx/state",
+            "{{ 'ON' if value_json.hdd else 'OFF' }}",
+        )
+    },
+];
+const ATX_BUTTONS: &[Control] = &[
+    button(Entity {
+        command: "atx_power_short/set",
+        icon: "mdi:power",
+        ..entity("button", "atx_power_short", "ATX Power (Short Press)")
+    }),
+    button(Entity {
+        command: "atx_power_long/set",
+        icon: "mdi:power",
+        ..entity("button", "atx_power_long", "ATX Power (Long Press)")
+    }),
+    button(Entity {
+        command: "atx_reset/set",
+        icon: "mdi:restart",
+        ..entity("button", "atx_reset", "ATX Reset")
+    }),
+];
+
+const DC_METERS: &[Entity] = &[
+    Entity {
+        device_class: "voltage",
+        unit: "V",
+        state_class: "measurement",
+        ..sensor("voltage", "DC Voltage", "dc/state", "{{ value_json.voltage | round(2) }}")
+    },
+    Entity {
+        device_class: "current",
+        unit: "A",
+        state_class: "measurement",
+        ..sensor("current", "DC Current", "dc/state", "{{ value_json.current | round(3) }}")
+    },
+    Entity {
+        device_class: "power",
+        unit: "W",
+        state_class: "measurement",
+        ..sensor("power", "DC Power", "dc/state", "{{ value_json.power | round(2) }}")
+    },
+];
+
+const DC_POWER_SENSOR: Entity = Entity {
+    device_class: "power",
+    icon: "mdi:power",
+    ..binary_sensor("dc_power", "DC Power", "dc/state", "{{ 'ON' if value_json.isOn else 'OFF' }}")
+};
+const DC_POWER: Control = Control {
+    active: Entity {
+        component: "switch",
+        command: "dc_power/set",
+        device_class: "switch",
+        ..DC_POWER_SENSOR
+    },
+    read_only: Some(DC_POWER_SENSOR),
+};
+
+const DC_RESTORE_SENSOR: Entity = Entity {
+    unique_id: "dc_restore_ro",
+    icon: "mdi:power-settings",
+    ..sensor(
+        "dc_restore",
+        "Restore on Power Loss",
+        "dc/state",
+        "{% set rs = value_json.restoreState | int %}{% if rs == 0 %}off{% elif rs == 1 %}on{% elif rs == 2 %}last_state{% else %}unknown{% endif %}",
+    )
+};
+const DC_RESTORE: Control = Control {
+    active: Entity {
+        component: "select",
+        unique_id: "dc_restore",
+        command: "dc_restore/set",
+        category: "config",
+        ..DC_RESTORE_SENSOR
+    },
+    read_only: Some(DC_RESTORE_SENSOR),
+};
+
+const fn button(active: Entity) -> Control {
+    Control { active, read_only: None }
+}
+
+#[derive(Serialize)]
+pub(super) struct HaDevice {
+    identifiers: [String; 1],
+    name: String,
+    manufacturer: &'static str,
+    model: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sw_version: String,
+    serial_number: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    configuration_url: String,
+}
+
+/// Discovery message, see <https://www.home-assistant.io/integrations/mqtt/>.
+#[derive(Serialize)]
+struct Discovery<'a> {
+    name: &'a str,
+    unique_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state_topic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_topic: Option<String>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    value_template: &'a str,
+    availability_topic: String,
+    availability_template: &'a str,
+    device: &'a HaDevice,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    device_class: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    unit_of_measurement: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    state_class: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload_on: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload_off: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload_press: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    icon: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    entity_category: &'a str,
+    default_entity_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled_by_default: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    json_attributes_topic: Option<String>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    json_attributes_template: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    release_url: &'a str,
+}
 
 impl MqttManager {
-    pub(super) fn ha_device_info(&self) -> HaDevice {
-        let device_id = &self.device_id;
-
-        let config_url = get_network_config_url();
-
-        let sw_version = get_sw_version_string();
-
+    fn ha_device(&self) -> HaDevice {
         HaDevice {
-            identifiers: vec![device_id.clone()],
-            name: format!("RustKVM {}", device_id),
-            manufacturer: "RustKVM".to_string(),
-            model: "RustKVM".to_string(),
-            sw_version: if sw_version.is_empty() { None } else { Some(sw_version) },
-            serial_number: Some(device_id.clone()),
-            configuration_url: if config_url.is_empty() { None } else { Some(config_url) },
+            identifiers: [self.device_id.clone()],
+            name: format!("RustKVM {}", self.device_id),
+            manufacturer: "RustKVM",
+            model: "RustKVM",
+            sw_version: get_sw_version_string(),
+            serial_number: self.device_id.clone(),
+            configuration_url: get_network_config_url(),
         }
     }
 
-    pub(super) async fn publish_discovery(
-        &self,
-        component: &str,
-        object_id: &str,
-        mut payload: HaDiscoveryPayload,
-    ) {
-        payload.default_entity_id =
-            Some(format!("{}.rustkvm_{}_{}", component, self.device_id, object_id));
-        let discovery_topic =
-            format!("homeassistant/{}/rustkvm_{}/{}/config", component, self.device_id, object_id);
-        self.publish_json(&discovery_topic, &payload, true).await;
+    fn discovery_topic(&self, entity: &Entity) -> String {
+        format!(
+            "homeassistant/{}/rustkvm_{}/{}/config",
+            entity.component, self.device_id, entity.id
+        )
     }
 
-    pub(super) async fn remove_discovery(&self, component: &str, object_id: &str) {
-        let discovery_topic =
-            format!("homeassistant/{}/rustkvm_{}/{}/config", component, self.device_id, object_id);
-        self.publish_string(&discovery_topic, true, "").await;
+    /// `options` are the choices of a `select`; other components ignore them.
+    async fn publish_entity(&self, entity: &Entity, device: &HaDevice, options: &[String]) {
+        let topic = |path: &str| (!path.is_empty()).then(|| self.topic(path));
+        let is = |component: &str| entity.component == component;
+        let payload = Discovery {
+            name: entity.name,
+            unique_id: format!("rustkvm_{}_{}", self.device_id, entity.unique_id),
+            state_topic: topic(entity.state),
+            command_topic: topic(entity.command),
+            value_template: entity.value,
+            availability_topic: self.topic("status"),
+            availability_template: "{{ 'online' if value_json.online else 'offline' }}",
+            device,
+            device_class: entity.device_class,
+            unit_of_measurement: entity.unit,
+            state_class: entity.state_class,
+            payload_on: is("switch").then_some("ON"),
+            payload_off: is("switch").then_some("OFF"),
+            payload_press: is("button").then_some("PRESS"),
+            icon: entity.icon,
+            entity_category: entity.category,
+            default_entity_id: format!(
+                "{}.rustkvm_{}_{}",
+                entity.component, self.device_id, entity.id
+            ),
+            enabled_by_default: entity.disabled.then_some(false),
+            json_attributes_topic: if entity.attributes.is_empty() {
+                None
+            } else {
+                topic(entity.state)
+            },
+            json_attributes_template: entity.attributes,
+            options: is("select").then_some(options),
+            release_url: entity.release_url,
+        };
+        self.publish_json(&self.discovery_topic(entity), &payload).await;
+    }
+
+    async fn publish_control(&self, control: &Control, device: &HaDevice, options: &[String]) {
+        let (shown, hidden) = if self.enable_actions {
+            (Some(&control.active), control.read_only.as_ref())
+        } else {
+            (control.read_only.as_ref(), Some(&control.active))
+        };
+        if let Some(entity) = hidden {
+            self.remove_entity(entity).await;
+        }
+        if let Some(entity) = shown {
+            self.publish_entity(entity, device, options).await;
+        }
+    }
+
+    async fn remove_entity(&self, entity: &Entity) {
+        self.clear_topic(&self.discovery_topic(entity)).await;
+    }
+
+    async fn remove_control(&self, control: &Control) {
+        self.remove_entity(&control.active).await;
+        if let Some(entity) = &control.read_only {
+            self.remove_entity(entity).await;
+        }
     }
 
     async fn remove_atx_discovery(&self) {
-        self.remove_discovery("binary_sensor", "power_led").await;
-        self.remove_discovery("binary_sensor", "hdd_led").await;
-        self.remove_discovery("button", "atx_power_short").await;
-        self.remove_discovery("button", "atx_power_long").await;
-        self.remove_discovery("button", "atx_reset").await;
+        for entity in ATX_LEDS {
+            self.remove_entity(entity).await;
+        }
+        for control in ATX_BUTTONS {
+            self.remove_control(control).await;
+        }
     }
 
     async fn remove_dc_discovery(&self) {
-        self.remove_discovery("sensor", "voltage").await;
-        self.remove_discovery("sensor", "current").await;
-        self.remove_discovery("sensor", "power").await;
-        self.remove_discovery("switch", "dc_power").await;
-        self.remove_discovery("binary_sensor", "dc_power").await;
-        self.remove_discovery("select", "dc_restore").await;
-        self.remove_discovery("sensor", "dc_restore").await;
+        for entity in DC_METERS {
+            self.remove_entity(entity).await;
+        }
+        self.remove_control(&DC_POWER).await;
+        self.remove_control(&DC_RESTORE).await;
     }
 
-    pub async fn remove_all_discovery(&self) {
-        self.remove_discovery("binary_sensor", "online").await;
-        self.remove_discovery("binary_sensor", "video_signal").await;
-        self.remove_discovery("sensor", "video_resolution").await;
-        self.remove_discovery("sensor", "video_fps").await;
-        self.remove_discovery("binary_sensor", "cloud_connected").await;
-        self.remove_discovery("sensor", "active_sessions").await;
-        self.remove_discovery("binary_sensor", "usb_state").await;
-        self.remove_discovery("sensor", "ip_address").await;
-        self.remove_discovery("sensor", "hostname").await;
-        self.remove_discovery("sensor", "cpu_load").await;
-        self.remove_discovery("sensor", "temperature").await;
-        self.remove_discovery("sensor", "memory_used").await;
-        self.remove_discovery("sensor", "storage_used").await;
-        self.remove_discovery("sensor", "storage_free").await;
-        self.remove_discovery("select", "virtual_media").await;
-        self.remove_discovery("sensor", "virtual_media").await;
-        self.remove_discovery("switch", "jiggler").await;
-        self.remove_discovery("binary_sensor", "jiggler").await;
-        self.remove_discovery("button", "reboot").await;
-        self.remove_discovery("update", "firmware").await;
-
+    async fn remove_all_discovery(&self) {
+        for entity in STATUS {
+            self.remove_entity(entity).await;
+        }
+        for control in [&VIRTUAL_MEDIA, &JIGGLER, &REBOOT] {
+            self.remove_control(control).await;
+        }
+        self.remove_entity(&FIRMWARE).await;
         self.remove_atx_discovery().await;
         self.remove_dc_discovery().await;
 
         info!("removed all HA discovery entries");
     }
 
-    pub async fn cleanup_all_topics(&self) {
+    pub(super) async fn clear_all_topics(&self) {
         self.remove_all_discovery().await;
 
-        let state_topics = [
-            self.topic(&["status"]),
-            self.topic(&["video", "state"]),
-            self.topic(&["cloud", "state"]),
-            self.topic(&["sessions", "state"]),
-            self.topic(&["usb", "state"]),
-            self.topic(&["jiggler", "state"]),
-            self.topic(&["network", "state"]),
-            self.topic(&["system", "state"]),
-            self.topic(&["virtual_media", "state"]),
-            self.topic(&["update", "state"]),
-            self.topic(&["atx", "state"]),
-            self.topic(&["dc", "state"]),
-        ];
-
-        for topic in &state_topics {
-            self.publish_string(topic, true, "").await;
+        for topic in [
+            "status",
+            "video/state",
+            "cloud/state",
+            "sessions/state",
+            "usb/state",
+            "jiggler/state",
+            "network/state",
+            "system/state",
+            "virtual_media/state",
+            "update/state",
+            "atx/state",
+            "dc/state",
+        ] {
+            self.clear_topic(&self.topic(topic)).await;
         }
 
         info!("cleaned up all MQTT topics and discovery entries");
     }
 
-    pub async fn publish_ha_discovery(&self) {
-        let device = self.ha_device_info();
-        let avail_topic = self.topic(&["status"]);
-        let avail_template = "{{ 'online' if value_json.online else 'offline' }}";
-        let enabled_by_default = Some(false);
+    pub(super) async fn publish_ha_discovery(&self) {
+        let device = self.ha_device();
 
-        self.publish_discovery(
-            "binary_sensor",
-            "online",
-            HaDiscoveryPayload {
-                name: "Online".to_string(),
-                unique_id: format!("rustkvm_{}_online", self.device_id),
-                state_topic: Some(self.topic(&["status"])),
-                value_template: Some("{{ 'ON' if value_json.online else 'OFF' }}".to_string()),
-                device_class: Some("connectivity".to_string()),
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "binary_sensor",
-            "video_signal",
-            HaDiscoveryPayload {
-                name: "Video Signal".to_string(),
-                unique_id: format!("rustkvm_{}_video_signal", self.device_id),
-                state_topic: Some(self.topic(&["video", "state"])),
-                value_template: Some("{{ 'ON' if value_json.ready else 'OFF' }}".to_string()),
-                device_class: Some("connectivity".to_string()),
-                icon: Some("mdi:video-input-hdmi".to_string()),
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "video_resolution",
-            HaDiscoveryPayload {
-                name: "Video Resolution".to_string(),
-                unique_id: format!("rustkvm_{}_video_resolution", self.device_id),
-                state_topic: Some(self.topic(&["video", "state"])),
-                value_template: Some("{{ value_json.width }}x{{ value_json.height }}".to_string()),
-                icon: Some("mdi:monitor".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "video_fps",
-            HaDiscoveryPayload {
-                name: "Video FPS".to_string(),
-                unique_id: format!("rustkvm_{}_video_fps", self.device_id),
-                state_topic: Some(self.topic(&["video", "state"])),
-                value_template: Some("{{ value_json.fps | round(1) }}".to_string()),
-                unit_of_measurement: Some("fps".to_string()),
-                state_class: Some("measurement".to_string()),
-                icon: Some("mdi:speedometer".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "binary_sensor",
-            "cloud_connected",
-            HaDiscoveryPayload {
-                name: "Cloud Connected".to_string(),
-                unique_id: format!("rustkvm_{}_cloud_connected", self.device_id),
-                state_topic: Some(self.topic(&["cloud", "state"])),
-                value_template: Some("{{ 'ON' if value_json.connected else 'OFF' }}".to_string()),
-                device_class: Some("connectivity".to_string()),
-                icon: Some("mdi:cloud".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "active_sessions",
-            HaDiscoveryPayload {
-                name: "Active Sessions".to_string(),
-                unique_id: format!("rustkvm_{}_active_sessions", self.device_id),
-                state_topic: Some(self.topic(&["sessions", "state"])),
-                value_template: Some("{{ value_json.active_sessions }}".to_string()),
-                icon: Some("mdi:account-multiple".to_string()),
-                state_class: Some("measurement".to_string()),
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "binary_sensor",
-            "usb_state",
-            HaDiscoveryPayload {
-                name: "USB Connected".to_string(),
-                unique_id: format!("rustkvm_{}_usb_state", self.device_id),
-                state_topic: Some(self.topic(&["usb", "state"])),
-                value_template: Some(
-                    "{{ 'ON' if value_json.state == 'configured' else 'OFF' }}".to_string(),
-                ),
-                device_class: Some("connectivity".to_string()),
-                icon: Some("mdi:usb".to_string()),
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "ip_address",
-            HaDiscoveryPayload {
-                name: "IP Address".to_string(),
-                unique_id: format!("rustkvm_{}_ip_address", self.device_id),
-                state_topic: Some(self.topic(&["network", "state"])),
-                value_template: Some("{{ value_json.ip_address }}".to_string()),
-                icon: Some("mdi:ip-network".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "hostname",
-            HaDiscoveryPayload {
-                name: "Hostname".to_string(),
-                unique_id: format!("rustkvm_{}_hostname", self.device_id),
-                state_topic: Some(self.topic(&["network", "state"])),
-                value_template: Some("{{ value_json.hostname }}".to_string()),
-                icon: Some("mdi:dns".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "cpu_load",
-            HaDiscoveryPayload {
-                name: "CPU Load".to_string(),
-                unique_id: format!("rustkvm_{}_cpu_load", self.device_id),
-                state_topic: Some(self.topic(&["system", "state"])),
-                value_template: Some("{{ value_json.cpu_load | round(2) }}".to_string()),
-                state_class: Some("measurement".to_string()),
-                icon: Some("mdi:chip".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "temperature",
-            HaDiscoveryPayload {
-                name: "Temperature".to_string(),
-                unique_id: format!("rustkvm_{}_temperature", self.device_id),
-                state_topic: Some(self.topic(&["system", "state"])),
-                value_template: Some("{{ value_json.temperature | round(1) }}".to_string()),
-                device_class: Some("temperature".to_string()),
-                unit_of_measurement: Some("°C".to_string()),
-                state_class: Some("measurement".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "memory_used",
-            HaDiscoveryPayload {
-                name: "Memory Used".to_string(),
-                unique_id: format!("rustkvm_{}_memory_used", self.device_id),
-                state_topic: Some(self.topic(&["system", "state"])),
-                value_template: Some(
-                    "{{ (value_json.memory_used / 1048576) | round(1) }}".to_string(),
-                ),
-                unit_of_measurement: Some("MB".to_string()),
-                icon: Some("mdi:memory".to_string()),
-                state_class: Some("measurement".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "storage_used",
-            HaDiscoveryPayload {
-                name: "Storage Used".to_string(),
-                unique_id: format!("rustkvm_{}_storage_used", self.device_id),
-                state_topic: Some(self.topic(&["system", "state"])),
-                value_template: Some(
-                    "{{ (value_json.storage_used / 1048576) | round(1) }}".to_string(),
-                ),
-                device_class: Some("data_size".to_string()),
-                unit_of_measurement: Some("MB".to_string()),
-                state_class: Some("measurement".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "storage_free",
-            HaDiscoveryPayload {
-                name: "Storage Free".to_string(),
-                unique_id: format!("rustkvm_{}_storage_free", self.device_id),
-                state_topic: Some(self.topic(&["system", "state"])),
-                value_template: Some(
-                    "{{ (value_json.storage_free / 1048576) | round(1) }}".to_string(),
-                ),
-                device_class: Some("data_size".to_string()),
-                unit_of_measurement: Some("MB".to_string()),
-                state_class: Some("measurement".to_string()),
-                entity_category: Some("diagnostic".to_string()),
-                enabled_by_default,
-                availability_topic: avail_topic.clone(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        let actions_enabled = self.enable_actions;
-        let vm_attrs_topic = self.topic(&["virtual_media", "state"]);
-        let vm_attrs_template = "{{ {'source': value_json.source} | tojson }}";
-
-        if actions_enabled {
-            let vm_options = get_available_images().await;
-            self.remove_discovery("sensor", "virtual_media").await;
-            self.publish_discovery(
-                "select",
-                "virtual_media",
-                HaDiscoveryPayload {
-                    name: "Virtual Media".to_string(),
-                    unique_id: format!("rustkvm_{}_virtual_media", self.device_id),
-                    state_topic: Some(self.topic(&["virtual_media", "state"])),
-                    command_topic: Some(self.topic(&["virtual_media", "set"])),
-                    value_template: Some("{{ value_json.mounted_image }}".to_string()),
-                    options: Some(vm_options),
-                    icon: Some("mdi:disc".to_string()),
-                    json_attributes_topic: Some(vm_attrs_topic),
-                    json_attributes_template: Some(vm_attrs_template.to_string()),
-                    availability_topic: avail_topic.clone(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        } else {
-            self.remove_discovery("select", "virtual_media").await;
-            self.publish_discovery(
-                "sensor",
-                "virtual_media",
-                HaDiscoveryPayload {
-                    name: "Virtual Media".to_string(),
-                    unique_id: format!("rustkvm_{}_virtual_media", self.device_id),
-                    state_topic: Some(self.topic(&["virtual_media", "state"])),
-                    value_template: Some("{{ value_json.mounted_image }}".to_string()),
-                    icon: Some("mdi:disc".to_string()),
-                    json_attributes_topic: Some(vm_attrs_topic),
-                    json_attributes_template: Some(vm_attrs_template.to_string()),
-                    availability_topic: avail_topic.clone(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
+        for entity in STATUS {
+            self.publish_entity(entity, &device, &[]).await;
         }
+        let images = virtual_media_options().await;
+        self.publish_control(&VIRTUAL_MEDIA, &device, &images).await;
+        *self.last_vm_options.lock() = images;
+        self.publish_control(&JIGGLER, &device, &[]).await;
+        self.publish_control(&REBOOT, &device, &[]).await;
+        self.publish_entity(&FIRMWARE, &device, &[]).await;
 
-        if actions_enabled {
-            self.remove_discovery("binary_sensor", "jiggler").await;
-            self.publish_discovery(
-                "switch",
-                "jiggler",
-                HaDiscoveryPayload {
-                    name: "Mouse Jiggler".to_string(),
-                    unique_id: format!("rustkvm_{}_jiggler", self.device_id),
-                    state_topic: Some(self.topic(&["jiggler", "state"])),
-                    command_topic: Some(self.topic(&["jiggler", "set"])),
-                    value_template: Some("{{ 'ON' if value_json.enabled else 'OFF' }}".to_string()),
-                    payload_on: Some("ON".to_string()),
-                    payload_off: Some("OFF".to_string()),
-                    icon: Some("mdi:mouse".to_string()),
-                    availability_topic: avail_topic.clone(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        } else {
-            self.remove_discovery("switch", "jiggler").await;
-            self.publish_discovery(
-                "binary_sensor",
-                "jiggler",
-                HaDiscoveryPayload {
-                    name: "Mouse Jiggler".to_string(),
-                    unique_id: format!("rustkvm_{}_jiggler", self.device_id),
-                    state_topic: Some(self.topic(&["jiggler", "state"])),
-                    value_template: Some("{{ 'ON' if value_json.enabled else 'OFF' }}".to_string()),
-                    icon: Some("mdi:mouse".to_string()),
-                    availability_topic: avail_topic.clone(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        }
-
-        if actions_enabled {
-            self.publish_discovery(
-                "button",
-                "reboot",
-                HaDiscoveryPayload {
-                    name: "Reboot".to_string(),
-                    unique_id: format!("rustkvm_{}_reboot", self.device_id),
-                    command_topic: Some(self.topic(&["reboot", "set"])),
-                    payload_press: Some("PRESS".to_string()),
-                    device_class: Some("restart".to_string()),
-                    icon: Some("mdi:restart".to_string()),
-                    entity_category: Some("config".to_string()),
-                    availability_topic: avail_topic.clone(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        } else {
-            self.remove_discovery("button", "reboot").await;
-        }
-
-        let mut firmware_payload = HaDiscoveryPayload {
-            name: "Firmware".to_string(),
-            unique_id: format!("rustkvm_{}_firmware", self.device_id),
-            state_topic: Some(self.topic(&["update", "state"])),
-            device_class: Some("firmware".to_string()),
-            entity_category: Some("config".to_string()),
-            release_url: Some("https://github.com/Rust-KVM/rustkvm/releases".to_string()),
-            availability_topic: avail_topic.clone(),
-            availability_template: avail_template.to_string(),
-            device: Some(device.clone()),
-            ..Default::default()
-        };
-        if actions_enabled {
-            firmware_payload.command_topic = Some(self.topic(&["update", "install"]));
-            firmware_payload.payload_install = Some("INSTALL".to_string());
-        }
-        self.publish_discovery("update", "firmware", firmware_payload).await;
-
-        let active_extension = get_active_extension().await;
-        match active_extension.as_str() {
+        let extension = get_active_extension().await;
+        match extension.as_str() {
             "atx-power" => {
-                self.publish_atx_discovery(&device, &avail_topic, avail_template, actions_enabled)
-                    .await;
+                for entity in ATX_LEDS {
+                    self.publish_entity(entity, &device, &[]).await;
+                }
+                for control in ATX_BUTTONS {
+                    self.publish_control(control, &device, &[]).await;
+                }
                 self.remove_dc_discovery().await;
             }
             "dc-power" => {
-                self.publish_dc_discovery(&device, &avail_topic, avail_template, actions_enabled)
-                    .await;
+                for entity in DC_METERS {
+                    self.publish_entity(entity, &device, &[]).await;
+                }
+                self.publish_control(&DC_POWER, &device, &[]).await;
+                if get_dc_state().restore_state >= 0 {
+                    let options = ["off", "on", "last_state"].map(String::from);
+                    self.publish_control(&DC_RESTORE, &device, &options).await;
+                } else {
+                    self.remove_control(&DC_RESTORE).await;
+                }
                 self.remove_atx_discovery().await;
             }
             _ => {
@@ -550,265 +592,11 @@ impl MqttManager {
             }
         }
 
-        info!(extension = %active_extension, "published Home Assistant discovery configs");
+        info!(%extension, "published Home Assistant discovery configs");
     }
 
-    async fn publish_atx_discovery(
-        &self,
-        device: &HaDevice,
-        avail_topic: &str,
-        avail_template: &str,
-        actions_enabled: bool,
-    ) {
-        self.publish_discovery(
-            "binary_sensor",
-            "power_led",
-            HaDiscoveryPayload {
-                name: "ATX Power LED".to_string(),
-                unique_id: format!("rustkvm_{}_power_led", self.device_id),
-                state_topic: Some(self.topic(&["atx", "state"])),
-                value_template: Some("{{ 'ON' if value_json.power else 'OFF' }}".to_string()),
-                icon: Some("mdi:led-on".to_string()),
-                availability_topic: avail_topic.to_string(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "binary_sensor",
-            "hdd_led",
-            HaDiscoveryPayload {
-                name: "ATX HDD LED".to_string(),
-                unique_id: format!("rustkvm_{}_hdd_led", self.device_id),
-                state_topic: Some(self.topic(&["atx", "state"])),
-                value_template: Some("{{ 'ON' if value_json.hdd else 'OFF' }}".to_string()),
-                icon: Some("mdi:harddisk".to_string()),
-                availability_topic: avail_topic.to_string(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        if actions_enabled {
-            self.publish_discovery(
-                "button",
-                "atx_power_short",
-                HaDiscoveryPayload {
-                    name: "ATX Power (Short Press)".to_string(),
-                    unique_id: format!("rustkvm_{}_atx_power_short", self.device_id),
-                    command_topic: Some(self.topic(&["atx_power_short", "set"])),
-                    payload_press: Some("PRESS".to_string()),
-                    icon: Some("mdi:power".to_string()),
-                    availability_topic: avail_topic.to_string(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-
-            self.publish_discovery(
-                "button",
-                "atx_power_long",
-                HaDiscoveryPayload {
-                    name: "ATX Power (Long Press)".to_string(),
-                    unique_id: format!("rustkvm_{}_atx_power_long", self.device_id),
-                    command_topic: Some(self.topic(&["atx_power_long", "set"])),
-                    payload_press: Some("PRESS".to_string()),
-                    icon: Some("mdi:power".to_string()),
-                    availability_topic: avail_topic.to_string(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-
-            self.publish_discovery(
-                "button",
-                "atx_reset",
-                HaDiscoveryPayload {
-                    name: "ATX Reset".to_string(),
-                    unique_id: format!("rustkvm_{}_atx_reset", self.device_id),
-                    command_topic: Some(self.topic(&["atx_reset", "set"])),
-                    payload_press: Some("PRESS".to_string()),
-                    icon: Some("mdi:restart".to_string()),
-                    availability_topic: avail_topic.to_string(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        } else {
-            self.remove_discovery("button", "atx_power_short").await;
-            self.remove_discovery("button", "atx_power_long").await;
-            self.remove_discovery("button", "atx_reset").await;
-        }
-    }
-
-    async fn publish_dc_discovery(
-        &self,
-        device: &HaDevice,
-        avail_topic: &str,
-        avail_template: &str,
-        actions_enabled: bool,
-    ) {
-        self.publish_discovery(
-            "sensor",
-            "voltage",
-            HaDiscoveryPayload {
-                name: "DC Voltage".to_string(),
-                unique_id: format!("rustkvm_{}_voltage", self.device_id),
-                state_topic: Some(self.topic(&["dc", "state"])),
-                value_template: Some("{{ value_json.voltage | round(2) }}".to_string()),
-                device_class: Some("voltage".to_string()),
-                unit_of_measurement: Some("V".to_string()),
-                state_class: Some("measurement".to_string()),
-                availability_topic: avail_topic.to_string(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "current",
-            HaDiscoveryPayload {
-                name: "DC Current".to_string(),
-                unique_id: format!("rustkvm_{}_current", self.device_id),
-                state_topic: Some(self.topic(&["dc", "state"])),
-                value_template: Some("{{ value_json.current | round(3) }}".to_string()),
-                device_class: Some("current".to_string()),
-                unit_of_measurement: Some("A".to_string()),
-                state_class: Some("measurement".to_string()),
-                availability_topic: avail_topic.to_string(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        self.publish_discovery(
-            "sensor",
-            "power",
-            HaDiscoveryPayload {
-                name: "DC Power".to_string(),
-                unique_id: format!("rustkvm_{}_power", self.device_id),
-                state_topic: Some(self.topic(&["dc", "state"])),
-                value_template: Some("{{ value_json.power | round(2) }}".to_string()),
-                device_class: Some("power".to_string()),
-                unit_of_measurement: Some("W".to_string()),
-                state_class: Some("measurement".to_string()),
-                availability_topic: avail_topic.to_string(),
-                availability_template: avail_template.to_string(),
-                device: Some(device.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        if actions_enabled {
-            self.remove_discovery("binary_sensor", "dc_power").await;
-            self.publish_discovery(
-                "switch",
-                "dc_power",
-                HaDiscoveryPayload {
-                    name: "DC Power".to_string(),
-                    unique_id: format!("rustkvm_{}_dc_power", self.device_id),
-                    state_topic: Some(self.topic(&["dc", "state"])),
-                    command_topic: Some(self.topic(&["dc_power", "set"])),
-                    value_template: Some("{{ 'ON' if value_json.isOn else 'OFF' }}".to_string()),
-                    payload_on: Some("ON".to_string()),
-                    payload_off: Some("OFF".to_string()),
-                    device_class: Some("switch".to_string()),
-                    icon: Some("mdi:power".to_string()),
-                    availability_topic: avail_topic.to_string(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        } else {
-            self.remove_discovery("switch", "dc_power").await;
-            self.publish_discovery(
-                "binary_sensor",
-                "dc_power",
-                HaDiscoveryPayload {
-                    name: "DC Power".to_string(),
-                    unique_id: format!("rustkvm_{}_dc_power", self.device_id),
-                    state_topic: Some(self.topic(&["dc", "state"])),
-                    value_template: Some("{{ 'ON' if value_json.isOn else 'OFF' }}".to_string()),
-                    device_class: Some("power".to_string()),
-                    icon: Some("mdi:power".to_string()),
-                    availability_topic: avail_topic.to_string(),
-                    availability_template: avail_template.to_string(),
-                    device: Some(device.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
-        }
-
-        let dc_restore_value_template = "{% set rs = value_json.restoreState | int %}{% if rs == 0 %}off{% elif rs == 1 %}on{% elif rs == 2 %}last_state{% else %}unknown{% endif %}";
-        let dc_state = get_dc_state();
-        if dc_state.restore_state >= 0 {
-            if actions_enabled {
-                self.remove_discovery("sensor", "dc_restore").await;
-                self.publish_discovery(
-                    "select",
-                    "dc_restore",
-                    HaDiscoveryPayload {
-                        name: "Restore on Power Loss".to_string(),
-                        unique_id: format!("rustkvm_{}_dc_restore", self.device_id),
-                        state_topic: Some(self.topic(&["dc", "state"])),
-                        command_topic: Some(self.topic(&["dc_restore", "set"])),
-                        value_template: Some(dc_restore_value_template.to_string()),
-                        options: Some(vec![
-                            "off".to_string(),
-                            "on".to_string(),
-                            "last_state".to_string(),
-                        ]),
-                        icon: Some("mdi:power-settings".to_string()),
-                        entity_category: Some("config".to_string()),
-                        availability_topic: avail_topic.to_string(),
-                        availability_template: avail_template.to_string(),
-                        device: Some(device.clone()),
-                        ..Default::default()
-                    },
-                )
-                .await;
-            } else {
-                self.remove_discovery("select", "dc_restore").await;
-                self.publish_discovery(
-                    "sensor",
-                    "dc_restore",
-                    HaDiscoveryPayload {
-                        name: "Restore on Power Loss".to_string(),
-                        unique_id: format!("rustkvm_{}_dc_restore_ro", self.device_id),
-                        state_topic: Some(self.topic(&["dc", "state"])),
-                        value_template: Some(dc_restore_value_template.to_string()),
-                        icon: Some("mdi:power-settings".to_string()),
-                        availability_topic: avail_topic.to_string(),
-                        availability_template: avail_template.to_string(),
-                        device: Some(device.clone()),
-                        ..Default::default()
-                    },
-                )
-                .await;
-            }
-        } else {
-            self.remove_discovery("select", "dc_restore").await;
-            self.remove_discovery("sensor", "dc_restore").await;
-        }
+    pub(super) async fn publish_virtual_media_options(&self, options: Vec<String>) {
+        self.publish_entity(&VIRTUAL_MEDIA.active, &self.ha_device(), &options).await;
+        *self.last_vm_options.lock() = options;
     }
 }
