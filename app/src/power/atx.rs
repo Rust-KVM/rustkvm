@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -60,7 +61,12 @@ fn sysfs_read_bool(path: &str) -> Result<bool> {
     }
 }
 
+/// Exports survive the process: after a crash or restart the pins are still
+/// exported, and exporting one again fails with EBUSY.
 fn gpio_export(pin: u32) -> Result<()> {
+    if Path::new(&format!("/sys/class/gpio/gpio{pin}")).exists() {
+        return Ok(());
+    }
     sysfs_write("/sys/class/gpio/export", &pin.to_string())
 }
 
@@ -109,6 +115,13 @@ fn deinit_pin(pin: u32, name: &str) {
     gpio_unexport(pin);
 }
 
+fn init_pins() -> Result<()> {
+    init_output_pin(ATX_POWER_PIN, "power_button")?;
+    init_output_pin(ATX_RESET_PIN, "reset_button")?;
+    init_input_pin(ATX_PWR_LED_PIN, "power_led")?;
+    init_input_pin(ATX_HDD_LED_PIN, "hdd_led")
+}
+
 pub fn mount_atx_control() -> Result<()> {
     if ATX_MOUNTED.swap(true, Ordering::SeqCst) {
         debug!(target: "atx_power", "ATX control already mounted, skipping");
@@ -117,10 +130,10 @@ pub fn mount_atx_control() -> Result<()> {
 
     info!(target: "atx_power", "Mounting ATX power control");
 
-    init_output_pin(ATX_POWER_PIN, "power_button")?;
-    init_output_pin(ATX_RESET_PIN, "reset_button")?;
-    init_input_pin(ATX_PWR_LED_PIN, "power_led")?;
-    init_input_pin(ATX_HDD_LED_PIN, "hdd_led")?;
+    if let Err(e) = init_pins() {
+        ATX_MOUNTED.store(false, Ordering::SeqCst);
+        return Err(e);
+    }
 
     if let Ok(state) = read_hw_state() {
         LED_PWR_STATE.store(state.power, Ordering::SeqCst);
