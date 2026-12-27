@@ -3284,6 +3284,7 @@ dependencies = [
  "libloading",
  "rknpu2-sys",
  "rkvm-proto",
+ "serde",
  "serde_json",
  "tracing",
 ]

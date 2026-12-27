@@ -10,9 +10,9 @@ app process.
 | RPC | MCP tool | Result |
 | --- | --- | --- |
 | `readScreenText` | `read_screen_text` | Text lines in reading order, each with a confidence and a pixel rectangle, plus `detail` (the pass used: `fast` or `full`), `cached` and `timings`. The MCP tool returns one `x,y,width,height: text` line per text line. |
-| `findScreenText` | `find_text` | Lines containing the given text (case and whitespace ignored) with `x`/`y` to click, in video pixels like `mouse_click`. |
-| `waitForText` | `wait_for_text` | Reads the screen every `intervalMs` (default 500) until the text shows up or `timeoutMs` (default 10 s) passes; returns `found`, `waitedMs`, `reads` and the matches with click positions. |
-| `waitScreenStable` | `wait_until_stable` | Waits until the screen stops changing (32×18 luma grid, 200 ms polling). Needs no models. |
+| `findScreenText` | `find_text` | Every place the given text occurs (case, whitespace and full-width/ASCII punctuation differences ignored) with `x`/`y` to click, in video pixels like `mouse_click`; `text`, `score` and `rect` are those of the whole line. |
+| `waitForText` | `wait_for_text` | Reads the screen every `intervalMs` (default 500) until the text shows up or `timeoutMs` (default 10 s) passes; returns `found`, `waitedMs`, `reads` and the matches with click positions. Losing the HDMI signal meanwhile (a reboot, a mode change) does not end the wait; it is an error only if there is still no picture at the end. |
+| `waitScreenStable` | `wait_until_stable` | Waits until the screen stops changing (32×18 luma grid, 200 ms polling, compared with the start of the quiet period so slow fades count). A lost signal counts as a change. Needs no models. |
 
 Options for the OCR calls:
 
@@ -40,10 +40,11 @@ the app is unaffected.
 1. A raw NV12 frame is taken from the capture pipeline before the encoder
    valve (the same hook as the JPEG screenshot). The capture buffer is
    uncached DMA memory, so it is copied once, row by row, into a reused
-   buffer (about 40 ms for 4K) and read there as NV12: only the pixels the
-   models need are converted, and resampling large patches runs on four
-   threads. Sampling straight from the mapped buffer took over 200 ms, and
-   the old full-frame RGB conversion about 1 core-second per call.
+   buffer (about 40 ms for 4K) and returned to the driver before the models
+   run. The copy is read as NV12: only the pixels the models need are
+   converted, and resampling large patches runs on four threads. Sampling
+   straight from the mapped buffer took over 200 ms, and the old full-frame
+   RGB conversion about 1 core-second per call.
 2. **Detection** (PP-OCRv4 DB, INT8). The engine loads every
    `det_<width>x<height>.rknn` and picks, per call, the shape that covers the
    area soonest on three cores (tiles run in rounds of three): a 1080p
@@ -58,6 +59,10 @@ the app is unaffected.
    models are converted with a (1, T, 1, C) output, so all 132 layers run on
    the NPU (the 3D output made rknn-toolkit2 add a CPU Reshape, 5% of the
    time), and the FP16 output is decoded from its raw bits.
+   Decoding keeps the time steps each character was read at, and `find_text`
+   clicks the middle of the matched characters: at most 0.2 of the font size
+   off on synthetic UI lines with the ONNX model on a CPU, where spreading
+   the characters evenly over the line was up to 1.5 off.
 4. Jobs go through one queue to six workers, two per NPU core: one runs
    detection and recognition, the other recognition only, so one context
    copies its input or output while the other runs (+17-33% throughput per

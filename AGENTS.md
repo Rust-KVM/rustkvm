@@ -195,7 +195,8 @@ lib.rs                   # re-exports Engine, Frame, Nv12Frame, RgbImage and the
 ├── det.rs               # DB post-processing (components + unclip), tile plan, detector shape choice, box merge, reading order
 ├── rec.rs               # dictionary, CTC decode (f32 and raw FP16, incl. space class), long-line split, width buckets
 ├── image.rs             # Frame trait (RgbImage, Nv12Frame read in place), row-parallel bilinear BGR sampling, blank columns
-├── signature.rs         # coarse luma grid ("has the screen changed") and exact frame fingerprint (OCR cache)
+├── find.rs              # finding text in the lines and where to click it
+├── signature.rs         # coarse luma grid and StableWatch ("has the screen changed"), exact frame fingerprint (OCR cache)
 └── types.rs             # re-exports rkvm_proto::vision (Detail, Rect, OcrOptions, TextLine, OcrResult)
 ```
 

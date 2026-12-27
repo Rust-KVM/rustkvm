@@ -1,12 +1,14 @@
+use std::time::{Duration, Instant};
+
 use rkvm_vision::det::{
     DbParams, TextBox, choose_shape, db_boxes, merge_boxes, plan_tiles, reading_order,
 };
 use rkvm_vision::image::{Nv12Frame, RectF, RgbImage, blank_columns, sample_bgr};
 use rkvm_vision::rec::{
-    Segment, ctc_decode, ctc_decode_f16, f16_to_f32, load_dict, pick_width, split_line,
+    Decoded, Segment, ctc_decode, ctc_decode_f16, f16_to_f32, load_dict, pick_width, split_line,
 };
-use rkvm_vision::signature::{fingerprint, grid_changed, luma_grid};
-use rkvm_vision::{OcrOptions, Rect};
+use rkvm_vision::signature::{StableWatch, fingerprint, grid_changed, luma_grid};
+use rkvm_vision::{Needle, OcrOptions, Rect, TextLine};
 
 fn tb(x0: f32, y0: f32, x1: f32, y1: f32) -> TextBox {
     TextBox { x0, y0, x1, y1, score: 0.9 }
@@ -110,10 +112,64 @@ fn ctc_collapses_repeats_and_handles_space_class() {
     };
     let steps = [1, 1, 0, 1, 4, 2, 3, 3, 0];
     let probs: Vec<f32> = steps.iter().flat_map(|&c| one_hot(c)).collect();
-    let (text, score) = ctc_decode(&probs, steps.len(), classes, &dict);
-    assert_eq!(text, "aa b\u{4e2d}");
-    assert!((score - 0.9).abs() < 1e-5);
-    assert_eq!(ctc_decode(&one_hot(0), 1, classes, &dict), (String::new(), 0.0));
+    let decoded = ctc_decode(&probs, steps.len(), classes, &dict);
+    assert_eq!(decoded.text, "aa b\u{4e2d}");
+    assert!((decoded.score - 0.9).abs() < 1e-5);
+    // Each character sits in the middle of the steps that show it.
+    let steps_at: Vec<f32> = decoded.centers.iter().map(|c| c * 9.0).collect();
+    for (got, want) in steps_at.iter().zip([1.0, 3.5, 4.5, 5.5, 7.0]) {
+        assert!((got - want).abs() < 1e-4, "{steps_at:?}");
+    }
+    assert_eq!(steps_at.len(), 5);
+    assert_eq!(ctc_decode(&one_hot(0), 1, classes, &dict), Decoded::default());
+
+    // Spaces trimmed from the text take their positions with them.
+    let padded: Vec<f32> = [4, 0, 2, 4].iter().flat_map(|&c| one_hot(c)).collect();
+    let decoded = ctc_decode(&padded, 4, classes, &dict);
+    assert_eq!((decoded.text.as_str(), decoded.centers), ("b", vec![0.625]));
+}
+
+fn line(text: &str, char_x: &[u32]) -> TextLine {
+    TextLine {
+        text: text.to_owned(),
+        score: 0.9,
+        rect: Rect::new(0, 10, 1000, 20),
+        char_x: char_x.to_vec(),
+    }
+}
+
+fn clicks(needle: &str, lines: &[TextLine]) -> Vec<(u32, u32)> {
+    let needle = Needle::new(needle).expect("needle");
+    needle.find_in(lines).iter().map(|m| (m.x, m.y)).collect()
+}
+
+#[test]
+fn matches_are_clicked_where_their_characters_are() {
+    // Wide CJK characters followed by narrow Latin ones: counting characters
+    // would put "OK" at 5/6 of the line.
+    let mixed = line("\u{786e}\u{5b9a} ok", &[100, 200, 250, 300, 320]);
+    assert_eq!(clicks("OK", &[mixed]), vec![(310, 20)]);
+    let twice = line("Edit x Edit", &[10, 20, 30, 40, 50, 60, 70, 510, 520, 530, 540]);
+    let one_letter = line("e", &[7]);
+    assert_eq!(
+        clicks("edit", &[twice.clone(), one_letter.clone()]),
+        vec![(25, 20), (525, 20)],
+        "every place in a line counts"
+    );
+    assert_eq!(clicks("E", &[one_letter]), vec![(7, 20)]);
+    assert!(clicks("editor", &[twice]).is_empty());
+    // Lines without positions (e.g. parsed from JSON) fall back to the middle.
+    assert_eq!(clicks("b", &[line("abc", &[])]), vec![(500, 20)]);
+}
+
+#[test]
+fn matching_ignores_case_spaces_and_punctuation_width() {
+    let menu = line("\u{6587}\u{4ef6}\u{ff08}F\u{ff09}", &[10, 20, 30, 40, 50]);
+    assert_eq!(clicks("\u{6587}\u{4ef6}(F)", std::slice::from_ref(&menu)), vec![(30, 20)]);
+    assert_eq!(clicks("\u{ff08}f\u{ff09}", &[menu]), vec![(40, 20)]);
+    let label = line("Password:", &[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(clicks("pass word\u{ff1a}", &[label]), vec![(5, 20)]);
+    assert!(Needle::new(" \t\u{3000}").is_none());
 }
 
 #[test]
@@ -235,6 +291,11 @@ fn blank_columns_follow_ink() {
         vec![true, false, true, true, false, true]
     );
     assert!(blank_columns(&img, Rect::new(10, 10, 2, 2)).is_empty());
+
+    // Text the luma cannot tell from its background must still be read.
+    let faint: Vec<u8> = (0..w * h).flat_map(|i| [200 + (i % 3) as u8 * 8; 3]).collect();
+    let faint = RgbImage::new(w, h, faint).expect("image");
+    assert_eq!(blank_columns(&faint, Rect::new(0, 0, w, h)), vec![false; w as usize]);
 }
 
 #[test]
@@ -260,11 +321,11 @@ fn half_precision_decodes_like_f32() {
     ];
     let flat: Vec<f32> = probs.iter().flatten().copied().collect();
     let half: Vec<u16> = flat.iter().map(|&p| to_f16(p)).collect();
-    let (text, score) = ctc_decode(&flat, 5, 4, &dict);
-    let (text16, score16) = ctc_decode_f16(&half, 5, 4, &dict);
-    assert_eq!(text, "ab");
-    assert_eq!(text16, text);
-    assert!((score - score16).abs() < 1e-3);
+    let full = ctc_decode(&flat, 5, 4, &dict);
+    let half = ctc_decode_f16(&half, 5, 4, &dict);
+    assert_eq!(full.text, "ab");
+    assert_eq!((&half.text, &half.centers), (&full.text, &full.centers));
+    assert!((full.score - half.score).abs() < 1e-3);
 }
 
 /// f32 to half for test inputs (normal values only).
@@ -319,6 +380,23 @@ fn luma_grid_detects_local_change() {
     assert!(grid_changed(&before, &luma_grid(&y, w, w, h, 8, 4), 3));
     assert!(grid_changed(&before, &[], 3));
     assert!(luma_grid(&y, w, w, h, 0, 4).is_empty());
+}
+
+#[test]
+fn slow_changes_restart_the_quiet_period() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut watch = StableWatch::new(3);
+    assert_eq!(watch.observe(at(0), vec![100, 100]), Duration::ZERO);
+    // A blinking caret stays under the threshold.
+    assert_eq!(watch.observe(at(200), vec![101, 100]), Duration::from_millis(200));
+    assert_eq!(watch.observe(at(400), vec![100, 100]), Duration::from_millis(400));
+    // A fade of 2 per poll is under it too, until it adds up.
+    assert_eq!(watch.observe(at(600), vec![102, 100]), Duration::from_millis(600));
+    assert_eq!(watch.observe(at(800), vec![104, 100]), Duration::ZERO);
+    assert_eq!(watch.observe(at(1000), vec![106, 100]), Duration::from_millis(200));
+    watch.reset();
+    assert_eq!(watch.observe(at(1200), vec![106, 100]), Duration::ZERO);
 }
 
 #[test]
