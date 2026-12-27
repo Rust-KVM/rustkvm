@@ -113,16 +113,15 @@ pub async fn sync_time_once() -> Result<()> {
     Err(Error::AllSourcesFailed)
 }
 
+/// Syncs now and then once every `period`.
 pub fn spawn_periodic_resync(period: Duration) {
     tokio::spawn(async move {
         let mut tick = interval(period);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        tick.tick().await;
-
         loop {
             tick.tick().await;
             if let Err(e) = sync_time_once().await {
-                warn!("periodic time sync failed: {}", e);
+                warn!("time sync failed (harmless if the clock is already correct): {}", e);
             }
         }
     });

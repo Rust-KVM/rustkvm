@@ -1,9 +1,12 @@
+use anyhow::Context;
 use rkvm_net::mdns::{Mdns, MdnsListenOptions, MdnsOptions};
 use rustkvm::cli::Cli;
 use rustkvm::hardware::usb::storage as virtual_media;
 use rustkvm::hardware::{hw, jiggler, tuning, usb};
 use rustkvm::{cloud, config, failsafe, mqtt, network, observability, tls, video, web};
 use tokio::signal;
+use tokio::task::JoinHandle;
+use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{Level, error, info, warn};
 
@@ -112,6 +115,69 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Before the watchdog is armed: until a handler exists SIGTERM kills the
+    // app on the spot, and an armed watchdog nobody feeds reboots the device.
+    let mut sigterm = signal::unix::signal(signal::unix::SignalKind::terminate())
+        .map_err(|e| anyhow::anyhow!("failed to create SIGTERM signal handler: {e}"))?;
+    let wd_cancel = CancellationToken::new();
+    let mut wd_task = None;
+
+    tokio::select! {
+        result = run(&cli, &wd_cancel, &mut wd_task) => {
+            if let Err(e) = result {
+                error!("Startup failed: {e:#}");
+                // As at the end of this function: never wait for the runtime.
+                std::process::exit(1);
+            }
+            info!("Web server stopped");
+        }
+        _ = signal::ctrl_c() => {
+            info!("Received Ctrl+C, shutting down...");
+        }
+        _ = sigterm.recv() => {
+            info!("Received SIGTERM, shutting down...");
+        }
+    }
+
+    info!("Starting graceful shutdown...");
+
+    wd_cancel.cancel();
+    if let Some(task) = wd_task {
+        let _ = task.await;
+    }
+    if let Err(e) = hw::disarm_watchdog() {
+        warn!("Failed to disarm watchdog (extra safety attempt): {}", e);
+    }
+
+    // A press cut short by the exit would leave the button held down.
+    if let Err(e) = rustkvm::power::unmount_atx_control() {
+        warn!("Failed to release the ATX buttons: {e:#}");
+    }
+
+    if tokio::time::timeout(SHUTDOWN_LIMIT, video::shutdown_video_pipeline()).await.is_err() {
+        warn!("Video pipeline did not stop in time; exiting anyway");
+    }
+
+    info!("Shutdown complete");
+
+    // GStreamer's glib thread pool and the HID threads are not tokio tasks, so
+    // they are never joined; dropping the multi-thread runtime would also
+    // block until any in-flight `spawn_blocking` work finishes. The watchdog is
+    // already disarmed and all critical state is flushed, so terminate immediately
+    // rather than risk hanging teardown — a half-dead lingering process previously
+    // tripped the hardware watchdog on the next launch.
+    std::process::exit(0)
+}
+
+/// `S99rustkvm stop` gives up after 10 s, and with it the deploy or restart.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(8);
+
+/// Starts everything, then serves until the web server stops.
+async fn run(
+    cli: &Cli,
+    wd_cancel: &CancellationToken,
+    wd_task: &mut Option<JoinHandle<()>>,
+) -> anyhow::Result<()> {
     failsafe::check_failsafe_reason();
     if failsafe::is_active() {
         if let Some(state) = failsafe::get_state() {
@@ -121,32 +187,28 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
 
     tuning::apply_rk3588_tuning().await;
 
-    if let Err(e) = rkvm_core::time_sync::sync_time_once().await {
-        warn!("Time sync failed (non-fatal if clock already correct): {}", e);
-    }
-    rkvm_core::time_sync::spawn_periodic_resync(tokio::time::Duration::from_secs(3600));
+    // In the background: without Internet access it takes up to 18 s to give up,
+    // and after a crash the armed watchdog is not fed until further below.
+    rkvm_core::time_sync::spawn_periodic_resync(Duration::from_secs(3600));
 
     config::init_config().await?;
-    apply_saved_log_level(&cli).await;
+    apply_saved_log_level(cli).await;
 
     if let Err(e) = network::init_network(&cli.network.mdns_hostname).await {
         warn!("Failed to apply system hostname: {}", e);
     }
-    network::spawn_state_monitor(tokio::time::Duration::from_secs(30));
+    network::spawn_state_monitor(Duration::from_secs(30));
 
     let path_warnings = config::validate_hardware_paths().await;
     if !path_warnings.is_empty() {
         info!("{} hardware path issues detected (non-fatal)", path_warnings.len());
     }
-    let wd_cancel = CancellationToken::new();
-    let wd_task = {
-        let token = wd_cancel.clone();
-        tokio::spawn(async move {
-            if let Err(e) = hw::run_watchdog(token).await {
-                warn!("Watchdog task exited with error: {}", e);
-            }
-        })
-    };
+    let token = wd_cancel.clone();
+    *wd_task = Some(tokio::spawn(async move {
+        if let Err(e) = hw::run_watchdog(token).await {
+            warn!("Watchdog task exited with error: {}", e);
+        }
+    }));
 
     tls::init().await?;
     observability::init_prometheus();
@@ -158,7 +220,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
     video::init_video_state_updater().await?;
 
     info!("Initializing native video pipeline with CLI configuration...");
-    if let Err(e) = video::start_native_video_with_cli(&cli).await {
+    if let Err(e) = video::start_native_video_with_cli(cli).await {
         warn!("Failed to start native video pipeline: {}", e);
     } else {
         info!("Native video pipeline started successfully");
@@ -195,40 +257,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
 
     info!("RustKVM system initialized successfully. Waiting for shutdown signal...");
 
-    let mut sigterm = signal::unix::signal(signal::unix::SignalKind::terminate())
-        .map_err(|e| anyhow::anyhow!("failed to create SIGTERM signal handler: {e}"))?;
-
-    tokio::select! {
-        _ = signal::ctrl_c() => {
-            info!("Received Ctrl+C, shutting down...");
-        }
-        _ = sigterm.recv() => {
-            info!("Received SIGTERM, shutting down...");
-        }
-        _ = web_handle => {
-            info!("Web server stopped");
-        }
-    }
-
-    info!("Starting graceful shutdown...");
-
-    wd_cancel.cancel();
-    let _ = wd_task.await;
-    if let Err(e) = hw::disarm_watchdog() {
-        warn!("Failed to disarm watchdog (extra safety attempt): {}", e);
-    }
-
-    video::shutdown_video_pipeline().await;
-
-    info!("Shutdown complete");
-
-    // The ctrl-socket accept thread and GStreamer's glib thread pool are not tokio
-    // tasks, so they are never joined; dropping the multi-thread runtime would also
-    // block until any in-flight `spawn_blocking` work finishes. The watchdog is
-    // already disarmed and all critical state is flushed, so terminate immediately
-    // rather than risk hanging teardown — a half-dead lingering process previously
-    // tripped the hardware watchdog on the next launch.
-    std::process::exit(0)
+    web_handle.await.context("web server task failed")
 }
 
 /// `setDefaultLogLevel` saves the level in the config; apply it after a

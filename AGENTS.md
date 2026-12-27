@@ -86,7 +86,7 @@ RustKVM is a KVM-over-IP RK3588 appliance: a Rust backend (device binary) servin
 ### `app/src/`
 
 ```
-main.rs                  # CLI → failsafe → tuning → time_sync (+periodic 1h) → config → network (hostname+state monitor)
+main.rs                  # CLI → signal handlers → failsafe → tuning → time_sync (background, 1h) → config → network (hostname+state monitor)
                          # → watchdog → tls → prometheus → webrtc → usb → video
                          # → virtual media restore → jiggler → mqtt → mdns → web/cloud → serve
 lib.rs                   # module roots (see below)
@@ -169,7 +169,7 @@ Populates `GIT_REVISION`, `GIT_BRANCH`, `BUILD_DATE`, `RUSTC_VERSION` via `cargo
 ```
 lib.rs                   # exposes `error` (Error/Result) + `time_sync`
 ├── error.rs             # crate Error/Result types
-└── time_sync.rs         # NTP-like best-effort sync at startup
+└── time_sync.rs         # NTP-like best-effort sync at startup, then hourly
 ```
 
 ### `crates/rkvm-net/src/`

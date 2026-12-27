@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use salvo::prelude::*;
 use tokio::task::JoinHandle;
 use tracing::info;
@@ -68,8 +68,9 @@ pub async fn init() -> Result<JoinHandle<()>> {
     let acceptor = TcpListener::new(https_bind_address)
         .rustls(rustls_config)
         .join(TcpListener::new(http_bind_address))
-        .bind()
-        .await;
+        .try_bind()
+        .await
+        .context("cannot listen on the HTTP and HTTPS ports")?;
 
     let handle = tokio::spawn(async move {
         Server::new(acceptor).serve(app).await;
