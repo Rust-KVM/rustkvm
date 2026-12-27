@@ -524,8 +524,8 @@ pub fn Settings(
     };
     let factory_reset = move |_| {
         if confirm(tr(
-            "恢复出厂设置会清除密码、API 令牌、SSH 公钥、MQTT 和所有其他设置，然后重启。上传的镜像会保留。确定吗？",
-            "Factory reset: erase the password, API token, SSH keys, MQTT and all other settings, then reboot? Uploaded images stay.",
+            "恢复出厂设置会清除密码、API 令牌、SSH 公钥、MQTT 和所有其他设置，然后重启。上传的镜像和日志会保留。确定吗？",
+            "Factory reset: erase the password, API token, SSH keys, MQTT and all other settings, then reboot? Uploaded images and logs stay.",
         )) {
             fire(rpc, "factoryReset", Value::Null);
         }
@@ -1048,7 +1048,7 @@ pub fn Settings(
                     <div class="set-row">
                         <div>
                             <h3>{move || i.t("恢复默认设置", "Reset settings")}</h3>
-                            <div class="hint">{move || i.t("设置恢复为默认值，密码、网络和上传的镜像保留。", "Settings go back to their defaults; password, network and uploaded images stay.")}</div>
+                            <div class="hint">{move || i.t("设置恢复为默认值。密码、API 令牌、网络、HTTPS、云服务和上传的镜像会保留。", "Settings go back to their defaults. Password, API token, network, HTTPS, cloud and uploaded images stay.")}</div>
                         </div>
                         <button type="button" class="tb-danger" on:click=reset_config>
                             {move || i.t("恢复默认", "Reset")}
@@ -1057,7 +1057,7 @@ pub fn Settings(
                     <div class="set-row">
                         <div>
                             <h3>{move || i.t("恢复出厂设置", "Factory reset")}</h3>
-                            <div class="hint">{move || i.t("清除设备上的所有数据（包括密码和镜像）并重启。", "Erases everything on the device, password and images included, and reboots.")}</div>
+                            <div class="hint">{move || i.t("清除密码、API 令牌、SSH 公钥和所有设置，然后重启。上传的镜像和日志会保留。", "Erases the password, API token, SSH keys and all settings, then reboots. Uploaded images and logs stay.")}</div>
                         </div>
                         <button type="button" class="tb-danger" on:click=factory_reset>
                             {move || i.t("恢复出厂", "Factory reset")}
