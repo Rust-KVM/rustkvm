@@ -9,7 +9,9 @@ use gloo_timers::future::TimeoutFuture;
 use serde_json::{Value, json};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{MessageEvent, RtcDataChannel};
+use web_sys::{Event, MessageEvent, RtcDataChannel, RtcDataChannelState};
+
+use crate::i18n::tr;
 
 #[derive(Debug, Clone)]
 pub struct RpcError {
@@ -20,6 +22,9 @@ pub struct RpcError {
 impl RpcError {
     fn other(msg: impl Into<String>) -> Self {
         Self { code: None, message: msg.into() }
+    }
+    fn disconnected() -> Self {
+        Self::other(tr("连接已断开", "The connection was lost"))
     }
     fn timeout(ms: u32) -> Self {
         Self { code: None, message: format!("timed out after {ms}ms") }
@@ -47,6 +52,16 @@ pub struct RpcClient {
     events: EventHandler,
     next_id: Cell<u64>,
     failsafe_reason: Rc<RefCell<Option<String>>>,
+    /// The channel's listeners; dropping the client detaches and frees them.
+    _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_close: Closure<dyn FnMut(Event)>,
+}
+
+impl Drop for RpcClient {
+    fn drop(&mut self) {
+        self.channel.set_onmessage(None);
+        self.channel.set_onclose(None);
+    }
 }
 
 impl RpcClient {
@@ -87,9 +102,24 @@ impl RpcClient {
             })
         };
         channel.set_onmessage(Some(on_msg.as_ref().unchecked_ref()));
-        on_msg.forget();
 
-        Rc::new(Self { channel, pending, events, next_id: Cell::new(0), failsafe_reason })
+        // No reply can come any more: fail the waiting calls now instead of
+        // letting each one run into its timeout.
+        let on_close = {
+            let pending = pending.clone();
+            Closure::<dyn FnMut(Event)>::new(move |_| pending.borrow_mut().clear())
+        };
+        channel.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+
+        Rc::new(Self {
+            channel,
+            pending,
+            events,
+            next_id: Cell::new(0),
+            failsafe_reason,
+            _on_message: on_msg,
+            _on_close: on_close,
+        })
     }
 
     pub fn on_event(&self, handler: impl Fn(String, Option<Value>) + 'static) {
@@ -126,10 +156,13 @@ impl RpcClient {
         }
 
         for _ in 0..100 {
-            if self.channel.ready_state() == web_sys::RtcDataChannelState::Open {
+            if self.channel.ready_state() != RtcDataChannelState::Connecting {
                 break;
             }
             TimeoutFuture::new(50).await;
+        }
+        if self.channel.ready_state() != RtcDataChannelState::Open {
+            return Err(RpcError::disconnected());
         }
 
         let attempts = max_attempts.max(1);
@@ -144,11 +177,11 @@ impl RpcClient {
             });
             if self.channel.send_with_str(&payload.to_string()).is_err() {
                 self.pending.borrow_mut().remove(&id);
-                last = RpcError::other("data channel send failed");
+                last = RpcError::disconnected();
             } else {
                 match select(rx, TimeoutFuture::new(timeout_ms)).await {
                     Either::Left((Ok(value), _)) => return parse_response(value),
-                    Either::Left((Err(_canceled), _)) => last = RpcError::other("call canceled"),
+                    Either::Left((Err(_canceled), _)) => return Err(RpcError::disconnected()),
                     Either::Right(((), _)) => {
                         self.pending.borrow_mut().remove(&id);
                         last = RpcError::timeout(timeout_ms);

@@ -29,16 +29,19 @@ pub fn Terminal(
     ))));
     let version = RwSignal::new(0u32);
     let screen_ref = NodeRef::<html::Div>::new();
-    let wired = StoredValue::new_local(false);
+    let on_output = StoredValue::new_local(None::<Closure<dyn FnMut(MessageEvent)>>);
 
     let dirty = StoredValue::new_local(Rc::new(Cell::new(false)));
     let schedule = move || {
         if dirty.get_value().replace(true) {
             return;
         }
+        // A hidden tab holds the frame back until it is shown again, and by
+        // then a lost connection may have removed this view.
         let frame = Closure::once_into_js(move || {
-            dirty.get_value().set(false);
-            version.update(|v| *v = v.wrapping_add(1));
+            let Some(dirty) = dirty.try_get_value() else { return };
+            dirty.set(false);
+            version.try_update(|v| *v = v.wrapping_add(1));
         });
         if let Some(win) = web_sys::window() {
             let _ = win.request_animation_frame(frame.unchecked_ref::<Function>());
@@ -46,12 +49,7 @@ pub fn Terminal(
     };
 
     Effect::new(move |_| {
-        if wired.get_value() {
-            return;
-        }
         let Some(p) = peer.get_value() else { return };
-        wired.set_value(true);
-
         let channel = p.terminal.clone();
         channel.set_binary_type(RtcDataChannelType::Arraybuffer);
         let on_msg = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
@@ -66,7 +64,11 @@ pub fn Terminal(
             schedule();
         });
         channel.set_onmessage(Some(on_msg.as_ref().unchecked_ref()));
-        on_msg.forget();
+        on_output.set_value(Some(on_msg));
+        // Output can still arrive after the view is gone; detach the handler
+        // before its state is dropped.
+        let channel = StoredValue::new_local(channel);
+        on_cleanup(move || channel.with_value(|c| c.set_onmessage(None)));
     });
 
     Effect::new(move |_| {
