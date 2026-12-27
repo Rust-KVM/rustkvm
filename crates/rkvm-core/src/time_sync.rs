@@ -3,7 +3,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Utc};
 use libc::{CLOCK_REALTIME, clock_settime, timespec};
 use reqwest::header;
-use tokio::time::{MissedTickBehavior, interval};
 use tracing::{debug, info, warn};
 
 use crate::error::{Error, Result};
@@ -13,6 +12,8 @@ use crate::error::{Error, Result};
 /// the clock is left to the NTP daemon: stepping it here would undo a
 /// sub-millisecond sync and make wall-clock time jump every resync.
 pub const STEP_THRESHOLD: chrono::TimeDelta = chrono::TimeDelta::seconds(3);
+
+const FIRST_RETRY: Duration = Duration::from_secs(15);
 
 pub fn needs_step(offset: chrono::TimeDelta) -> bool {
     offset.abs() > STEP_THRESHOLD
@@ -92,7 +93,7 @@ pub async fn sync_time_once() -> Result<()> {
             Err(e1) => match http_date_with_rtt(u, &client, "GET").await {
                 Ok(dt) => dt,
                 Err(e2) => {
-                    warn!("HTTP time source failed: {} (HEAD: {}; GET: {})", u, e1, e2);
+                    debug!("HTTP time source failed: {} (HEAD: {}; GET: {})", u, e1, e2);
                     continue;
                 }
             },
@@ -113,17 +114,27 @@ pub async fn sync_time_once() -> Result<()> {
     Err(Error::AllSourcesFailed)
 }
 
-pub fn spawn_periodic_resync(period: Duration) {
+/// Checks the clock now and then every `period`, in the background: without
+/// internet access one round takes up to 18 s of timeouts, which must not hold
+/// up the video and the web UI. A failed check (no network yet, offline LAN) is
+/// repeated sooner, with growing pauses.
+pub fn spawn(period: Duration) {
     tokio::spawn(async move {
-        let mut tick = interval(period);
-        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        tick.tick().await;
-
+        let mut retry = FIRST_RETRY;
         loop {
-            tick.tick().await;
-            if let Err(e) = sync_time_once().await {
-                warn!("periodic time sync failed: {}", e);
-            }
+            let pause = match sync_time_once().await {
+                Ok(()) => {
+                    retry = FIRST_RETRY;
+                    period
+                }
+                Err(e) => {
+                    warn!("HTTP time check failed, next try in {} s: {e}", retry.as_secs());
+                    let pause = retry;
+                    retry = (retry * 2).min(period);
+                    pause
+                }
+            };
+            tokio::time::sleep(pause).await;
         }
     });
 }

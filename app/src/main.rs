@@ -121,10 +121,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
 
     tuning::apply_rk3588_tuning().await;
 
-    if let Err(e) = rkvm_core::time_sync::sync_time_once().await {
-        warn!("Time sync failed (non-fatal if clock already correct): {}", e);
-    }
-    rkvm_core::time_sync::spawn_periodic_resync(tokio::time::Duration::from_secs(3600));
+    rkvm_core::time_sync::spawn(tokio::time::Duration::from_secs(3600));
 
     config::init_config().await?;
     apply_saved_log_level(&cli).await;
