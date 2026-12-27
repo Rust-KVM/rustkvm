@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -568,19 +568,20 @@ impl Drop for VideoPipeline {
     }
 }
 
+/// How much captured audio may wait inside the pipeline, in microseconds. It
+/// adds no delay: every 10 ms period is read as soon as it is there. It is how
+/// long the capture or encoder thread may be held up before samples are lost,
+/// and each loss makes the browser buffer more audio.
+const AUDIO_BUFFER_US: i64 = 200_000;
+const AUDIO_PERIOD_US: i64 = 10_000;
+
 /// Captures and encodes HDMI audio. Built once and kept stopped: it only
-/// plays while [`AudioPipeline::set_active`] says somebody is listening, so an
+/// plays while [`AudioPipeline::sync_active`] finds somebody listening, so an
 /// idle device does not capture, encode Opus and chase capture overruns for
 /// nobody.
 pub struct AudioPipeline {
-    pipeline: gst::Pipeline,
     appsink: gst_app::AppSink,
-    /// The bus watcher lives while this is set (from `start` to `stop`).
-    running: Arc<AtomicBool>,
-    /// Whether the pipeline should be playing. The lock is held across every
-    /// state change, so a recovery in flight cannot restart a pipeline that
-    /// was deactivated meanwhile.
-    active: Arc<parking_lot::Mutex<bool>>,
+    control: Arc<AudioControl>,
     /// The task reading the pipeline's bus, ended by `stop`.
     bus_watcher: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -600,8 +601,8 @@ impl AudioPipeline {
 
         let alsasrc = gst::ElementFactory::make("alsasrc")
             .property("device", &config.device)
-            .property("buffer-time", 20000i64)
-            .property("latency-time", 10000i64)
+            .property("buffer-time", AUDIO_BUFFER_US)
+            .property("latency-time", AUDIO_PERIOD_US)
             .build()
             .context("Failed to create alsasrc")?;
 
@@ -613,8 +614,10 @@ impl AudioPipeline {
             .build()
             .context("Failed to create audioresample")?;
 
+        // As deep as the capture buffer: after a stall that whole backlog
+        // arrives at once.
         let queue = gst::ElementFactory::make("queue")
-            .property("max-size-buffers", 2u32)
+            .property("max-size-buffers", (AUDIO_BUFFER_US / AUDIO_PERIOD_US) as u32)
             .property("max-size-bytes", 0u32)
             .property("max-size-time", 0u64)
             .property_from_str("leaky", "downstream")
@@ -660,25 +663,28 @@ impl AudioPipeline {
         ])
         .context("Failed to link audio pipeline elements")?;
 
-        let running = Arc::new(AtomicBool::new(false));
-
         Ok(Self {
-            pipeline,
             appsink,
-            running,
-            active: Arc::default(),
+            control: Arc::new(AudioControl {
+                pipeline,
+                running: AtomicBool::new(false),
+                active: parking_lot::Mutex::new(false),
+                restarting: AtomicBool::new(false),
+                failures: Arc::default(),
+                runtime: tokio::runtime::Handle::current(),
+            }),
             bus_watcher: parking_lot::Mutex::new(None),
         })
     }
 
     /// Starts watching the pipeline's bus. Capture itself starts with
-    /// [`Self::set_active`].
+    /// [`Self::sync_active`].
     pub fn start(&self) -> Result<()> {
-        if self.running.swap(true, Ordering::SeqCst) {
+        if self.control.running.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        let bus = self.pipeline.bus().context("Audio pipeline has no bus")?;
-        let recovery = self.recovery();
+        let bus = self.control.pipeline.bus().context("Audio pipeline has no bus")?;
+        let control = self.control.clone();
 
         let mut messages = bus.stream();
         let watcher = tokio::spawn(async move {
@@ -686,13 +692,17 @@ impl AudioPipeline {
             while let Some(msg) = messages.next().await {
                 match msg.view() {
                     gst::MessageView::Error(err) => {
-                        error!(
-                            "GStreamer audio error from {:?}: {} ({:?})",
-                            err.src().map(|s| s.path_string()),
-                            err.error(),
-                            err.debug()
-                        );
-                        recovery.restart("error");
+                        // The first one names the cause; a source without audio
+                        // repeats it every second.
+                        if control.failures.load(Ordering::Relaxed) <= 1 {
+                            error!(
+                                "GStreamer audio error from {:?}: {} ({:?})",
+                                err.src().map(|s| s.path_string()),
+                                err.error(),
+                                err.debug()
+                            );
+                        }
+                        control.restart("error");
                     }
                     gst::MessageView::Warning(w) => {
                         debug!(
@@ -706,13 +716,10 @@ impl AudioPipeline {
                             && w.error().to_string().contains("Can't record audio fast enough")
                             && overruns.record(std::time::Instant::now())
                         {
-                            recovery.restart("capture overrun");
+                            control.restart("capture overrun");
                         }
                     }
-                    gst::MessageView::Eos(_) => {
-                        info!("GStreamer audio pipeline EOS");
-                        recovery.restart("EOS");
-                    }
+                    gst::MessageView::Eos(_) => control.restart("EOS"),
                     _ => {}
                 }
             }
@@ -721,48 +728,28 @@ impl AudioPipeline {
         Ok(())
     }
 
-    fn recovery(&self) -> AudioRecovery {
-        AudioRecovery {
-            pipeline: self.pipeline.clone(),
-            running: self.running.clone(),
-            active: self.active.clone(),
-            recovering: Arc::new(AtomicBool::new(false)),
-            runtime: tokio::runtime::Handle::current(),
-        }
-    }
-
-    /// Starts or stops capture and encoding. A pipeline that cannot start now
-    /// (no audio on the HDMI input, device busy) is retried in the background
-    /// for as long as it stays active.
-    pub fn set_active(&self, active: bool) {
-        let mut current = self.active.lock();
-        if *current == active {
-            return;
-        }
-        *current = active;
-        if active {
-            match self.pipeline.set_state(gst::State::Playing) {
-                Ok(_) => info!("audio capture started"),
-                Err(e) => {
-                    warn!("audio capture failed to start: {e}");
-                    drop(current);
-                    self.recovery().restart("start failed");
-                }
-            }
-        } else {
-            let _ = self.pipeline.set_state(gst::State::Null);
-            info!("audio capture stopped");
-        }
+    /// Starts or stops capture and encoding to match `wanted`, which is asked
+    /// once this call has its turn, so overlapping calls all end in the latest
+    /// state. A pipeline that cannot start now (no audio on the HDMI input,
+    /// device busy) is retried in the background for as long as it stays
+    /// active.
+    ///
+    /// Blocks: stopping waits for the read in progress on the ALSA device, up
+    /// to 10 s when the HDMI source has stopped its audio clock.
+    pub fn sync_active(&self, wanted: impl FnOnce() -> bool) {
+        self.control.sync_active(wanted);
     }
 
     pub fn stop(&self) -> Result<()> {
-        self.running.store(false, Ordering::SeqCst);
-        *self.active.lock() = false;
+        self.control.running.store(false, Ordering::SeqCst);
         if let Some(watcher) = self.bus_watcher.lock().take() {
             watcher.abort();
         }
 
-        self.pipeline
+        let mut active = self.control.active.lock();
+        *active = false;
+        self.control
+            .pipeline
             .set_state(gst::State::Null)
             .context("Failed to set audio pipeline to NULL state")?;
 
@@ -770,11 +757,13 @@ impl AudioPipeline {
         Ok(())
     }
 
+    /// Hands every encoded Opus frame to `callback` with its capture time.
     pub fn set_callback<F>(&self, mut callback: F)
     where
-        F: FnMut(bytes::Bytes) + Send + 'static,
+        F: FnMut(bytes::Bytes, std::time::Duration) + Send + 'static,
     {
         let first_frame = Arc::new(AtomicBool::new(false));
+        let failures = self.control.failures.clone();
 
         self.appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
@@ -785,13 +774,15 @@ impl AudioPipeline {
                     if !first_frame.swap(true, Ordering::Relaxed) {
                         tracing::info!("First audio frame received from GStreamer");
                     }
+                    failures.store(0, Ordering::Relaxed);
 
+                    let pts = buffer.pts().unwrap_or_default().into();
                     let mapped =
                         buffer.into_mapped_buffer_readable().map_err(|_| gst::FlowError::Error)?;
                     let bytes = bytes::Bytes::from_owner(mapped);
 
                     crate::observability::metrics::AUDIO_FRAMES_TOTAL.inc();
-                    callback(bytes);
+                    callback(bytes, pts);
 
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -806,56 +797,69 @@ impl Drop for AudioPipeline {
     }
 }
 
-/// Restarts the audio pipeline after an error, EOS or a capture overrun storm.
-struct AudioRecovery {
+/// Every state change of the audio pipeline goes through here.
+struct AudioControl {
     pipeline: gst::Pipeline,
-    running: Arc<AtomicBool>,
-    active: Arc<parking_lot::Mutex<bool>>,
-    recovering: Arc<AtomicBool>,
+    /// Set from `start` to `stop`; a stopped pipeline stays stopped.
+    running: AtomicBool,
+    /// Whether the pipeline should be playing. The lock is held across every
+    /// state change, so a restart cannot bring back a pipeline that was
+    /// deactivated meanwhile. That can take seconds: never lock it on the
+    /// async runtime.
+    active: parking_lot::Mutex<bool>,
+    /// A restart is scheduled and absorbs further requests.
+    restarting: AtomicBool,
+    /// Restarts since the last encoded frame. Shared with the appsink callback,
+    /// which must not hold the pipeline it belongs to.
+    failures: Arc<AtomicU32>,
     runtime: tokio::runtime::Handle,
 }
 
-impl AudioRecovery {
-    /// Takes the pipeline to NULL and back to PLAYING, retrying every second
-    /// while it is meant to be active. A restart already under way absorbs
-    /// further requests; messages from a deactivated pipeline are ignored.
-    fn restart(&self, reason: &'static str) {
-        {
-            let active = self.active.lock();
-            if !*active || self.recovering.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            warn!(reason, "restarting the audio pipeline");
-            let _ = self.pipeline.set_state(gst::State::Null);
+impl AudioControl {
+    fn sync_active(self: &Arc<Self>, wanted: impl FnOnce() -> bool) {
+        let mut active = self.active.lock();
+        let wanted = self.running.load(Ordering::SeqCst) && wanted();
+        if std::mem::replace(&mut *active, wanted) == wanted {
+            return;
         }
-        let pipeline = self.pipeline.clone();
-        let running = self.running.clone();
-        let active = self.active.clone();
-        let recovering = self.recovering.clone();
-        self.runtime.spawn(async move {
-            let mut failures = 0u32;
-            while running.load(Ordering::SeqCst) {
-                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-                let active = active.lock();
-                if !*active {
-                    break;
-                }
-                match pipeline.set_state(gst::State::Playing) {
-                    Ok(_) => {
-                        info!(reason, "audio pipeline is playing again");
-                        break;
-                    }
-                    Err(e) => {
-                        // Once, then every minute: a source without audio
-                        // fails like this for as long as it is watched.
-                        if failures.is_multiple_of(60) {
-                            warn!(failures, "audio restart failed, will keep retrying: {e}");
-                        }
-                        failures += 1;
-                    }
-                }
+        if wanted {
+            info!("audio capture started");
+            self.failures.store(0, Ordering::Relaxed);
+            if let Err(e) = self.pipeline.set_state(gst::State::Playing) {
+                self.restart(&format!("start failed: {e}"));
             }
-            recovering.store(false, Ordering::SeqCst);
+        } else {
+            let _ = self.pipeline.set_state(gst::State::Null);
+            info!("audio capture stopped");
+        }
+    }
+
+    /// Takes the pipeline to NULL and back to PLAYING in a second, if it is
+    /// still meant to be active then.
+    fn restart(self: &Arc<Self>, reason: &str) {
+        if self.restarting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Once, then every minute: a source without audio fails like this
+        // for as long as it is watched.
+        let failures = self.failures.fetch_add(1, Ordering::Relaxed);
+        if failures.is_multiple_of(60) {
+            warn!(reason, failures, "restarting the audio pipeline");
+        }
+        let control = self.clone();
+        self.runtime.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let active = control.active.lock();
+                let _ = control.pipeline.set_state(gst::State::Null);
+                // Before PLAYING, or an error it causes at once is absorbed
+                // and nothing retries.
+                control.restarting.store(false, Ordering::SeqCst);
+                if *active && let Err(e) = control.pipeline.set_state(gst::State::Playing) {
+                    control.restart(&format!("start failed: {e}"));
+                }
+            })
+            .await;
         });
     }
 }
@@ -885,9 +889,37 @@ impl OverrunWindow {
     }
 }
 
+/// Finds audio that was lost between two encoded frames, from their capture
+/// times.
+///
+/// RTP timestamps are otherwise counted from the frames that are sent, so every
+/// lost sample makes all later audio look late to the browser. It answers by
+/// buffering more: 5% loss was measured to push its audio buffer target from 20
+/// to 200 ms.
+#[derive(Debug, Default)]
+pub struct AudioTimeline {
+    next: std::time::Duration,
+}
+
+impl AudioTimeline {
+    /// Records a frame of length `duration` captured at `pts`. Returns how much
+    /// audio is missing before it, once that is at least half a frame. A `pts`
+    /// that goes backwards comes from a restarted pipeline and starts over.
+    pub fn gap_before(
+        &mut self,
+        pts: std::time::Duration,
+        duration: std::time::Duration,
+    ) -> Option<std::time::Duration> {
+        let gap = pts.checked_sub(self.next).filter(|gap| *gap >= duration / 2);
+        let restarted = pts + duration / 2 <= self.next;
+        self.next = if gap.is_some() || restarted { pts } else { self.next } + duration;
+        gap
+    }
+}
+
 pub struct PipelineManager {
     video: VideoPipeline,
-    audio: Option<AudioPipeline>,
+    audio: Option<Arc<AudioPipeline>>,
 }
 
 impl PipelineManager {
@@ -895,7 +927,7 @@ impl PipelineManager {
         gst::init().context("Failed to initialize GStreamer")?;
 
         let video = VideoPipeline::new(video_config)?;
-        let audio = audio_config.map(AudioPipeline::new).transpose()?;
+        let audio = audio_config.map(AudioPipeline::new).transpose()?.map(Arc::new);
 
         Ok(Self { video, audio })
     }
@@ -910,11 +942,8 @@ impl PipelineManager {
         Ok(())
     }
 
-    /// Audio is captured and encoded only while this is set.
-    pub fn set_audio_active(&self, active: bool) {
-        if let Some(audio) = &self.audio {
-            audio.set_active(active);
-        }
+    pub fn audio(&self) -> Option<Arc<AudioPipeline>> {
+        self.audio.clone()
     }
 
     pub fn stop(&self) -> Result<()> {
@@ -945,7 +974,7 @@ impl PipelineManager {
 
     pub fn set_audio_callback<F>(&self, callback: F)
     where
-        F: FnMut(bytes::Bytes) + Send + 'static,
+        F: FnMut(bytes::Bytes, std::time::Duration) + Send + 'static,
     {
         if let Some(audio) = &self.audio {
             audio.set_callback(callback);

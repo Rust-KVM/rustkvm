@@ -15,7 +15,8 @@ use crate::observability::metrics::{
     VIDEO_FRAME_INTERVAL_SECONDS, VIDEO_FRAMES_DROPPED_TOTAL, VIDEO_WRITE_SECONDS,
 };
 use crate::pipeline::{
-    AudioConfig, FrameGate, H264Profile, PipelineManager, VideoConfig, contains_h264_idr,
+    AudioConfig, AudioTimeline, FrameGate, H264Profile, PipelineManager, VideoConfig,
+    contains_h264_idr,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -42,7 +43,7 @@ static VIDEO_SINK: parking_lot::RwLock<Option<Arc<TrackLocalStaticSample>>> =
 static AUDIO_SINK: parking_lot::RwLock<Option<Arc<TrackLocalStaticSample>>> =
     parking_lot::RwLock::new(None);
 
-static AUDIO_FRAME_TX: tokio::sync::OnceCell<mpsc::Sender<bytes::Bytes>> =
+static AUDIO_FRAME_TX: tokio::sync::OnceCell<mpsc::Sender<AudioFrame>> =
     tokio::sync::OnceCell::const_new();
 
 static AUDIO_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -53,11 +54,14 @@ pub async fn set_audio_enabled(enabled: bool) {
 }
 
 /// Runs audio capture exactly while it is enabled and a viewer has an audio
-/// track attached.
+/// track attached. The change happens in the background: stopping capture can
+/// take seconds, and neither the pipeline lock nor a new viewer may wait for it.
 async fn sync_audio_active() {
-    let wanted = is_audio_enabled() && AUDIO_SINK.read().is_some();
-    if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
-        manager.set_audio_active(wanted);
+    let audio = PIPELINE_MANAGER.lock().await.as_ref().and_then(PipelineManager::audio);
+    if let Some(audio) = audio {
+        tokio::task::spawn_blocking(move || {
+            audio.sync_active(|| is_audio_enabled() && AUDIO_SINK.read().is_some());
+        });
     }
 }
 
@@ -109,7 +113,8 @@ const KEYFRAME_RECOVERY_INTERVAL: Duration = Duration::from_secs(1);
 /// A gap between encoded frames at least this long means the encoder was
 /// paused, not that it stalled.
 const ENCODER_PAUSE: Duration = Duration::from_secs(5);
-type AudioFrame = bytes::Bytes;
+/// An Opus frame and its capture time.
+type AudioFrame = (bytes::Bytes, Duration);
 
 static VIDEO_FRAME_TX: tokio::sync::OnceCell<mpsc::Sender<VideoFrame>> =
     tokio::sync::OnceCell::const_new();
@@ -216,12 +221,20 @@ pub async fn set_encoding_active(active: bool) {
 async fn audio_frame_writer(mut rx: mpsc::Receiver<AudioFrame>) {
     const AUDIO_FRAME_DURATION: Duration = Duration::from_millis(10);
 
+    let mut timeline = AudioTimeline::default();
     // Read the sink per frame for the same reason as the video writer.
-    while let Some(data) = rx.recv().await {
+    while let Some((data, pts)) = rx.recv().await {
         if !is_audio_enabled() {
             continue;
         }
         let Some(track) = AUDIO_SINK.read().clone() else { continue };
+        if let Some(duration) = timeline.gap_before(pts, AUDIO_FRAME_DURATION) {
+            // An empty sample sends nothing and moves the RTP timestamp on.
+            let gap = Sample { duration, ..Default::default() };
+            if let Err(e) = track.write_sample(&gap).await {
+                warn!("error skipping lost audio: {}", e);
+            }
+        }
         let sample = Sample { data, duration: AUDIO_FRAME_DURATION, ..Default::default() };
         if let Err(e) = track.write_sample(&sample).await {
             warn!("error writing audio sample: {}", e);
@@ -303,8 +316,8 @@ async fn start_pipeline(
 
     if let Some(tx) = AUDIO_FRAME_TX.get() {
         let tx_clone = tx.clone();
-        manager.set_audio_callback(move |data| {
-            let _ = tx_clone.try_send(data);
+        manager.set_audio_callback(move |data, pts| {
+            let _ = tx_clone.try_send((data, pts));
         });
     }
 
@@ -318,9 +331,9 @@ async fn start_pipeline(
     manager.start()?;
     // A restarted pipeline comes up paused; resume it if a viewer is attached.
     manager.set_encoding_active(VIDEO_SINK.read().is_some());
-    manager.set_audio_active(is_audio_enabled() && AUDIO_SINK.read().is_some());
 
     *PIPELINE_MANAGER.lock().await = Some(manager);
+    sync_audio_active().await;
     Ok(())
 }
 
