@@ -5,24 +5,29 @@ pub fn load_dict(text: &str) -> Vec<String> {
     text.lines().map(|l| l.trim_end_matches('\r').to_string()).filter(|l| !l.is_empty()).collect()
 }
 
+/// Recognized text and where its characters sit in the recognizer input.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Decoded {
+    pub text: String,
+    /// Mean probability of the characters.
+    pub score: f32,
+    /// Centre of each character of `text`, as a fraction of the input width.
+    pub centers: Vec<f32>,
+}
+
 /// Greedy CTC decoding of `steps`×`classes` probabilities.
 ///
 /// Class 0 is the CTC blank and class `i` is `dict[i - 1]`. PP-OCR models
 /// trained with `use_space_char` have one class more than the dictionary,
 /// the space, as the last class.
-pub fn ctc_decode(probs: &[f32], steps: usize, classes: usize, dict: &[String]) -> (String, f32) {
+pub fn ctc_decode(probs: &[f32], steps: usize, classes: usize, dict: &[String]) -> Decoded {
     decode(probs, steps, classes, dict, |p| p)
 }
 
 /// [`ctc_decode`] on raw IEEE half-precision bits, as an FP16 model outputs
 /// them. Softmax outputs are never negative, and non-negative halves order
 /// like their bits, so only the winners are converted.
-pub fn ctc_decode_f16(
-    bits: &[u16],
-    steps: usize,
-    classes: usize,
-    dict: &[String],
-) -> (String, f32) {
+pub fn ctc_decode_f16(bits: &[u16], steps: usize, classes: usize, dict: &[String]) -> Decoded {
     decode(bits, steps, classes, dict, f16_to_f32)
 }
 
@@ -32,29 +37,47 @@ fn decode<T: Copy + PartialOrd>(
     classes: usize,
     dict: &[String],
     to_f32: impl Fn(T) -> f32,
-) -> (String, f32) {
-    let mut text = String::new();
+) -> Decoded {
+    let mut chars: Vec<(char, f32)> = Vec::new();
     let (mut score_sum, mut kept) = (0.0f32, 0usize);
     let mut prev = 0usize;
-    for step in probs.chunks_exact(classes.max(1)).take(steps) {
+    // The run of steps showing the current class: its first step, and the
+    // index of the first character it added.
+    let (mut run_start, mut run_first) = (0usize, 0usize);
+    for (t, step) in probs.chunks_exact(classes.max(1)).take(steps).enumerate() {
         let Some((best, &p)) =
             step.iter().enumerate().reduce(|acc, cur| if cur.1 > acc.1 { cur } else { acc })
         else {
             continue;
         };
-        if best != 0 && best != prev {
-            if let Some(ch) = dict.get(best - 1) {
-                text.push_str(ch);
-            } else if best == dict.len() + 1 {
-                text.push(' ');
+        if best != prev {
+            (run_start, run_first) = (t, chars.len());
+            if best != 0 {
+                if let Some(entry) = dict.get(best - 1) {
+                    chars.extend(entry.chars().map(|c| (c, 0.0)));
+                } else if best == dict.len() + 1 {
+                    chars.push((' ', 0.0));
+                }
+                score_sum += to_f32(p);
+                kept += 1;
             }
-            score_sum += to_f32(p);
-            kept += 1;
+        }
+        if best != 0 {
+            let center = (run_start + t + 1) as f32 / 2.0 / steps as f32;
+            chars[run_first..].iter_mut().for_each(|c| c.1 = center);
         }
         prev = best;
     }
-    let score = if kept == 0 { 0.0 } else { score_sum / kept as f32 };
-    (text.trim().to_string(), score)
+    let ink = |c: &(char, f32)| !c.0.is_whitespace();
+    let trimmed = match (chars.iter().position(ink), chars.iter().rposition(ink)) {
+        (Some(first), Some(last)) => &chars[first..=last],
+        _ => &[],
+    };
+    Decoded {
+        text: trimmed.iter().map(|c| c.0).collect(),
+        score: if kept == 0 { 0.0 } else { score_sum / kept as f32 },
+        centers: trimmed.iter().map(|c| c.1).collect(),
+    }
 }
 
 /// IEEE 754 half to single precision.

@@ -7,10 +7,12 @@ use gstreamer as gst;
 use gstreamer_video as gst_video;
 use gstreamer_video::VideoFrameExt;
 use once_cell::sync::Lazy;
-use rkvm_vision::signature::{fingerprint, grid_changed, luma_grid};
-use rkvm_vision::{Detail, Engine, Nv12Frame, OcrOptions, OcrResult, Rect, Timings};
+use rkvm_vision::signature::{StableWatch, fingerprint, luma_grid};
+use rkvm_vision::{
+    Detail, Engine, Needle, Nv12Frame, OcrOptions, OcrResult, Rect, TextMatch, Timings,
+};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
 
 /// Models, dictionary and (optionally) `librknnrt.so`; see docs/vision.md.
@@ -61,32 +63,52 @@ pub async fn read_screen_text(options: OcrOptions) -> Result<OcrResult> {
         })
         .await?;
     }
-    let options = OcrOptions { wait_stable_ms: None, ..options };
+    let buffer = FRAME_COPY.clone().lock_owned().await;
     let sample = crate::video::capture_raw_frame().await?;
+    read_frame(engine, sample, buffer, OcrOptions { wait_stable_ms: None, ..options }).await
+}
+
+/// Reads the text of one captured frame.
+async fn read_frame(
+    engine: Arc<Engine>,
+    sample: gst::Sample,
+    mut buffer: OwnedMutexGuard<Vec<u8>>,
+    options: OcrOptions,
+) -> Result<OcrResult> {
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
-        with_nv12(&sample, options.region, |frame, print, copy_ms| {
-            if let Some(last) = LAST_READ.lock().as_ref()
-                && last.fingerprint == print
-                && last.options == options
-            {
-                let total_ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-                return Ok(OcrResult {
-                    cached: true,
-                    timings: Timings { total_ms, ..Timings::default() },
-                    ..last.result.clone()
-                });
-            }
-            let mut result = engine.ocr(frame, &options)?;
-            result.timings.prepare_ms += copy_ms;
-            result.timings.total_ms += copy_ms;
-            *LAST_READ.lock() =
-                Some(LastRead { fingerprint: print, options, result: result.clone() });
-            Ok(result)
-        })
+        let (width, height) = copy_nv12(&sample, &mut buffer)?;
+        // The capture driver has a handful of buffers; give this one back
+        // before the slow part instead of keeping it for the whole read.
+        drop(sample);
+        let (y, uv) = buffer.split_at(width as usize * height as usize);
+        let full = Rect::new(0, 0, width, height);
+        let area = options.region.and_then(|r| r.clamp_to(width, height)).unwrap_or(full);
+        let print = fingerprint(y, width as usize, area);
+        let copy_ms = elapsed_ms(started);
+        if let Some(last) = LAST_READ.lock().as_ref()
+            && last.fingerprint == print
+            && last.options == options
+        {
+            return Ok(OcrResult {
+                cached: true,
+                timings: Timings { total_ms: elapsed_ms(started), ..Timings::default() },
+                ..last.result.clone()
+            });
+        }
+        let frame = Nv12Frame::new(width, height, y, width as usize, uv, width as usize)?;
+        let mut result = engine.ocr(&frame, &options)?;
+        result.timings.prepare_ms += copy_ms;
+        result.timings.total_ms += copy_ms;
+        *LAST_READ.lock() = Some(LastRead { fingerprint: print, options, result: result.clone() });
+        Ok(result)
     })
     .await
     .map_err(|e| anyhow!("join error: {e}"))?
+}
+
+fn elapsed_ms(since: std::time::Instant) -> u32 {
+    since.elapsed().as_millis().min(u128::from(u32::MAX)) as u32
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,16 +121,6 @@ pub struct FindTextParams {
     pub region: Option<Rect>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct TextMatch {
-    pub text: String,
-    pub score: f32,
-    /// Where to click: the estimated center of the matched part of the line.
-    pub x: u32,
-    pub y: u32,
-    pub rect: Rect,
-}
-
 pub async fn find_screen_text(params: FindTextParams) -> Result<Vec<TextMatch>> {
     let needle = needle(&params.text)?;
     let result = read_screen_text(OcrOptions {
@@ -117,33 +129,11 @@ pub async fn find_screen_text(params: FindTextParams) -> Result<Vec<TextMatch>> 
         ..OcrOptions::default()
     })
     .await?;
-    Ok(matches(result, &needle))
+    Ok(needle.find_in(&result.lines))
 }
 
-fn needle(text: &str) -> Result<String> {
-    let needle = normalize(text);
-    if needle.is_empty() {
-        bail!("text must not be empty");
-    }
-    Ok(needle)
-}
-
-fn matches(result: OcrResult, needle: &str) -> Vec<TextMatch> {
-    result
-        .lines
-        .into_iter()
-        .filter_map(|line| {
-            let hay = normalize(&line.text);
-            let start = hay.find(needle)?;
-            let chars = hay.chars().count().max(1) as f32;
-            let before = hay[..start].chars().count() as f32;
-            let len = needle.chars().count() as f32;
-            let mid = (before + len / 2.0) / chars;
-            let x = line.rect.x + (line.rect.width as f32 * mid).round() as u32;
-            let (_, y) = line.rect.center();
-            Some(TextMatch { text: line.text, score: line.score, x, y, rect: line.rect })
-        })
-        .collect()
+fn needle(text: &str) -> Result<Needle> {
+    Needle::new(text).context("text must not be empty")
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,33 +170,45 @@ pub struct WaitForTextResult {
 
 /// Reads the screen until `text` shows up or `timeout_ms` passes. Unchanged
 /// screens are answered from the last read, so polling costs a capture.
+///
+/// A missing picture is part of what this waits through: a rebooting machine
+/// drops the HDMI signal and comes back in another mode. It is an error only
+/// if there is still no picture when the time is up.
 pub async fn wait_for_text(params: WaitForTextParams) -> Result<WaitForTextResult> {
     let needle = needle(&params.text)?;
     let timeout = Duration::from_millis(params.timeout_ms.clamp(100, 300_000));
     let interval = Duration::from_millis(params.interval_ms.clamp(100, 10_000));
     let options =
         OcrOptions { detail: params.detail, region: params.region, ..OcrOptions::default() };
+    let engine = engine().await?;
     let started = Instant::now();
     let mut reads = 0;
     loop {
-        let found = matches(read_screen_text(options.clone()).await?, &needle);
-        reads += 1;
+        let buffer = FRAME_COPY.clone().lock_owned().await;
+        let read = match crate::video::capture_raw_frame().await {
+            Ok(sample) => {
+                let result = read_frame(engine.clone(), sample, buffer, options.clone()).await?;
+                reads += 1;
+                Ok(needle.find_in(&result.lines))
+            }
+            Err(e) => {
+                drop(buffer);
+                Err(e)
+            }
+        };
         let waited_ms = started.elapsed().as_millis() as u64;
-        if !found.is_empty() || started.elapsed() >= timeout {
-            return Ok(WaitForTextResult {
-                found: !found.is_empty(),
-                waited_ms,
-                reads,
-                matches: found,
-            });
+        let timed_out = started.elapsed() >= timeout;
+        match read {
+            Ok(matches) if timed_out || !matches.is_empty() => {
+                let found = !matches.is_empty();
+                return Ok(WaitForTextResult { found, waited_ms, reads, matches });
+            }
+            Err(e) if timed_out => {
+                return Err(e.context(format!("text not found in {waited_ms} ms")));
+            }
+            _ => tokio::time::sleep(interval).await,
         }
-        tokio::time::sleep(interval).await;
     }
-}
-
-/// Lowercase with whitespace removed, so "Sign in" matches "SignIn".
-fn normalize(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,30 +232,37 @@ pub struct WaitStableResult {
 }
 
 /// Waits until the screen has not changed for `stable_ms`, or `timeout_ms`.
+/// Losing the picture counts as a change, see [`wait_for_text`].
 pub async fn wait_screen_stable(params: WaitStableParams) -> Result<WaitStableResult> {
     let timeout = Duration::from_millis(params.timeout_ms.clamp(100, 120_000));
     let stable_for = Duration::from_millis(params.stable_ms.clamp(100, 60_000));
     let started = Instant::now();
-    let mut previous: Option<Vec<u8>> = None;
-    let mut unchanged_since = started;
+    let mut watch = StableWatch::new(STABLE_THRESHOLD);
     loop {
-        let sample = crate::video::capture_raw_frame().await?;
-        let grid = tokio::task::spawn_blocking(move || luma_grid_from_sample(&sample))
-            .await
-            .map_err(|e| anyhow!("join error: {e}"))??;
-        let now = Instant::now();
-        if previous.as_ref().is_none_or(|p| grid_changed(p, &grid, STABLE_THRESHOLD)) {
-            unchanged_since = now;
+        let quiet = match crate::video::capture_raw_frame().await {
+            Ok(sample) => {
+                let grid = tokio::task::spawn_blocking(move || luma_grid_from_sample(&sample))
+                    .await
+                    .map_err(|e| anyhow!("join error: {e}"))??;
+                Ok(watch.observe(std::time::Instant::now(), grid))
+            }
+            Err(e) => {
+                watch.reset();
+                Err(e)
+            }
+        };
+        let waited_ms = started.elapsed().as_millis() as u64;
+        let timed_out = started.elapsed() >= timeout;
+        match quiet {
+            Ok(quiet) if quiet >= stable_for => {
+                return Ok(WaitStableResult { stable: true, waited_ms });
+            }
+            Ok(_) if timed_out => return Ok(WaitStableResult { stable: false, waited_ms }),
+            Err(e) if timed_out => {
+                return Err(e.context(format!("screen not stable in {waited_ms} ms")));
+            }
+            _ => tokio::time::sleep(STABLE_POLL).await,
         }
-        previous = Some(grid);
-        let waited_ms = now.duration_since(started).as_millis() as u64;
-        if now.duration_since(unchanged_since) >= stable_for {
-            return Ok(WaitStableResult { stable: true, waited_ms });
-        }
-        if now.duration_since(started) >= timeout {
-            return Ok(WaitStableResult { stable: false, waited_ms });
-        }
-        tokio::time::sleep(STABLE_POLL).await;
     }
 }
 
@@ -277,29 +286,23 @@ fn plane<'a>(
     Ok((data, usize::try_from(stride).context("negative stride")?))
 }
 
-/// Reused across reads: one 4K frame is 12 MB.
-static FRAME_COPY: Lazy<parking_lot::Mutex<Vec<u8>>> =
-    Lazy::new(|| parking_lot::Mutex::new(Vec::new()));
+/// The frame being read, reused across reads: one 4K frame is 12 MB. Taken
+/// before the frame is captured, so reads that queue up behind another one
+/// see the screen as it is when their turn comes, and none of them keeps a
+/// capture buffer while it waits.
+static FRAME_COPY: Lazy<Arc<Mutex<Vec<u8>>>> = Lazy::new(Arc::default);
 
-/// Runs `f` on the frame of `sample`, the fingerprint of the luma inside
-/// `region` (the whole frame without one) and the time the frame took to
-/// prepare.
+/// Copies the frame of `sample` into `copy` as NV12 without row padding and
+/// returns its size.
 ///
 /// The capture buffer is uncached DMA memory: bilinear sampling straight
 /// from it reads every byte from DRAM, which is several times slower than
 /// one streaming row copy into a reused buffer and sampling from that.
-fn with_nv12<T>(
-    sample: &gst::Sample,
-    region: Option<Rect>,
-    f: impl FnOnce(&Nv12Frame<'_>, u64, u32) -> Result<T>,
-) -> Result<T> {
-    let started = std::time::Instant::now();
+fn copy_nv12(sample: &gst::Sample, copy: &mut Vec<u8>) -> Result<(u32, u32)> {
     let frame = nv12_frame(sample)?;
-    let (width, height) = (frame.width(), frame.height());
-    let (w, h) = (width as usize, height as usize);
+    let (w, h) = (frame.width() as usize, frame.height() as usize);
     let (y, y_stride) = plane(&frame, 0)?;
     let (uv, uv_stride) = plane(&frame, 1)?;
-    let mut copy = FRAME_COPY.lock();
     copy.resize(w * h * 3 / 2, 0);
     let (y_copy, uv_copy) = copy.split_at_mut(w * h);
     for (dst, src) in y_copy.chunks_exact_mut(w).zip(y.chunks(y_stride)) {
@@ -308,12 +311,7 @@ fn with_nv12<T>(
     for (dst, src) in uv_copy.chunks_exact_mut(w).zip(uv.chunks(uv_stride)) {
         dst.copy_from_slice(src.get(..w).context("short chroma row")?);
     }
-    let full = Rect::new(0, 0, width, height);
-    let print =
-        fingerprint(y_copy, w, region.and_then(|r| r.clamp_to(width, height)).unwrap_or(full));
-    let (y_copy, uv_copy) = copy.split_at(w * h);
-    let prepare_ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-    f(&Nv12Frame::new(width, height, y_copy, w, uv_copy, w)?, print, prepare_ms)
+    Ok((frame.width(), frame.height()))
 }
 
 fn luma_grid_from_sample(sample: &gst::Sample) -> Result<Vec<u8>> {

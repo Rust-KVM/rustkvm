@@ -71,6 +71,10 @@ pub struct TextLine {
     pub text: String,
     pub score: f32,
     pub rect: Rect,
+    /// Frame x of the centre of each character of `text`, used on the device
+    /// to locate part of a line; not sent over RPC.
+    #[serde(skip)]
+    pub char_x: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

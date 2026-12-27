@@ -674,6 +674,9 @@ pub async fn capture_raw_frame() -> anyhow::Result<gstreamer::Sample> {
             Some(rx) => match tokio::time::timeout(Duration::from_secs(2), rx).await {
                 Ok(Ok(sample)) => return Ok(sample),
                 Ok(Err(_)) => anyhow::anyhow!("Video pipeline stopped before a frame arrived"),
+                Err(_) if get_video_state().await.error.as_deref() == Some(NO_SIGNAL) => {
+                    anyhow::bail!("no HDMI signal; the source is off, asleep or sending elsewhere")
+                }
                 Err(_) => anyhow::bail!("No video frame within 2s"),
             },
         };

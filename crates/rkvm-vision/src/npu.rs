@@ -12,7 +12,7 @@ use tracing::info;
 
 use crate::det::{self, DbParams, TextBox};
 use crate::image::{Frame, RectF, blank_columns, sample_bgr};
-use crate::rec::{self, Segment};
+use crate::rec::{self, Decoded, Segment};
 use crate::rknn::{CORES, Context, InternalMem, Runtime, Tensor};
 use crate::types::{Detail, OcrOptions, OcrResult, Rect, TextLine, Timings};
 
@@ -108,12 +108,9 @@ struct Shared {
     dict: Vec<String>,
 }
 
-/// Recognized text and its confidence.
-type Piece = (String, f32);
-
 enum Job {
     Det { shape: usize, input: Vec<u8>, reply: Sender<Result<Vec<TextBox>>> },
-    Rec { model: usize, input: Vec<u8>, reply: Sender<Result<Piece>> },
+    Rec { model: usize, input: Vec<u8>, reply: Sender<Result<Decoded>> },
 }
 
 /// Jobs waiting for a worker. Recognition-only workers skip detection jobs.
@@ -223,7 +220,7 @@ impl Worker {
         Ok(det::db_boxes(prob, s.width as usize, s.height as usize, &shared.det_params))
     }
 
-    fn recognize(&mut self, shared: &Shared, model: usize, input: &[u8]) -> Result<Piece> {
+    fn recognize(&mut self, shared: &Shared, model: usize, input: &[u8]) -> Result<Decoded> {
         let (ctx, m) = self
             .recs
             .get_mut(model)
@@ -567,22 +564,28 @@ impl Engine {
         let mut out = Vec::with_capacity(rects.len());
         for line in lines.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten() {
             let mut text = String::new();
+            let mut char_x: Vec<u32> = Vec::new();
             let (mut weighted, mut total) = (0.0f32, 0usize);
-            for (seg, rx) in line.pieces {
-                let (piece, score) = rx.recv().context("NPU worker stopped")??;
-                if piece.is_empty() {
-                    continue;
-                }
-                if seg.space_before && !text.is_empty() {
+            for piece in line.pieces {
+                let decoded = piece.reply.recv().context("NPU worker stopped")??;
+                let xs =
+                    decoded.centers.iter().map(|&c| (piece.x0 + c * piece.span).round() as u32);
+                let Some(first) = xs.clone().next() else { continue };
+                if piece.segment.space_before
+                    && let Some(&last) = char_x.last()
+                {
                     text.push(' ');
+                    char_x.push(last.midpoint(first));
                 }
-                text.push_str(&piece);
-                let n = piece.chars().count();
-                weighted += score * n as f32;
+                text.push_str(&decoded.text);
+                char_x.extend(xs);
+                let n = decoded.centers.len();
+                weighted += decoded.score * n as f32;
                 total += n;
             }
             if total > 0 {
-                out.push(TextLine { text, score: weighted / total as f32, rect: line.rect });
+                let score = weighted / total as f32;
+                out.push(TextLine { text, score, rect: line.rect, char_x });
             }
         }
         Ok(out)
@@ -609,10 +612,16 @@ impl Engine {
                 x1: (rect.x as usize + seg.end) as f32,
                 y1: rect.bottom() as f32,
             };
-            sample_bgr(frame, src, needed.min(width) as usize, rec_h, &mut input, width as usize);
+            let drawn = needed.min(width);
+            sample_bgr(frame, src, drawn as usize, rec_h, &mut input, width as usize);
             let (reply, rx) = mpsc::channel();
             self.queue.push(Job::Rec { model, input, reply })?;
-            pieces.push((seg, rx));
+            pieces.push(PendingPiece {
+                segment: seg,
+                x0: src.x0,
+                span: crop_w as f32 * width as f32 / drawn as f32,
+                reply: rx,
+            });
         }
         Ok(PendingLine { rect, pieces })
     }
@@ -635,7 +644,16 @@ struct DetPass {
 
 struct PendingLine {
     rect: Rect,
-    pieces: Vec<(Segment, Receiver<Result<Piece>>)>,
+    pieces: Vec<PendingPiece>,
+}
+
+/// A segment queued for recognition. The recognizer input, padding included,
+/// covers `span` frame columns from `x0`.
+struct PendingPiece {
+    segment: Segment,
+    x0: f32,
+    span: f32,
+    reply: Receiver<Result<Decoded>>,
 }
 
 fn median_height(boxes: &[TextBox]) -> Option<f32> {

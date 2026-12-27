@@ -97,8 +97,14 @@ pub fn sample_bgr<F: Frame + ?Sized>(
     });
 }
 
+/// Luma differences below this are noise, not ink.
+const MIN_INK_RANGE: u8 = 24;
+
 /// For each column of `rect`, whether it holds no ink: its luma range is
-/// small compared with the range of the whole rectangle.
+/// small compared with the range of the whole rectangle. When the whole
+/// rectangle has too little luma contrast to tell ink apart (faint text, or
+/// text that differs from its background only in colour), no column counts
+/// as blank.
 pub fn blank_columns<F: Frame + ?Sized>(frame: &F, rect: Rect) -> Vec<bool> {
     let Some(rect) = rect.clamp_to(frame.width(), frame.height()) else {
         return Vec::new();
@@ -115,8 +121,12 @@ pub fn blank_columns<F: Frame + ?Sized>(frame: &F, rect: Rect) -> Vec<bool> {
     }
     let min = lo.iter().copied().min().unwrap_or(0);
     let max = hi.iter().copied().max().unwrap_or(0);
-    let threshold = (u32::from(max - min) / 4).max(24);
-    lo.iter().zip(&hi).map(|(&l, &h)| u32::from(h - l) < threshold).collect()
+    let range = max - min;
+    if range < MIN_INK_RANGE {
+        return vec![false; n];
+    }
+    let threshold = (range / 4).max(MIN_INK_RANGE);
+    lo.iter().zip(&hi).map(|(&l, &h)| h - l < threshold).collect()
 }
 
 /// Interleaved 8-bit RGB pixels, rows packed without padding.
