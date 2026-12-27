@@ -53,6 +53,13 @@ pub static VIDEO_WRITE_SECONDS: Lazy<Histogram> = Lazy::new(|| {
     )
 });
 
+pub static VIDEO_CAPTURE_TO_SEND_SECONDS: Lazy<Histogram> = Lazy::new(|| {
+    video_histogram(
+        "rustkvm_video_capture_to_send_seconds",
+        "Time from a captured raw frame to its encoded packets being handed to the network",
+    )
+});
+
 pub static AUDIO_FRAMES_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
     let c = IntCounter::with_opts(Opts::new(
         "rustkvm_audio_frames_total",

@@ -335,7 +335,7 @@ ssh root@<device_ip>
 10. **Module tree is authoritative** — check `lib.rs` / `mod.rs` before re-adding modules. Do not reintroduce without a real call-site: `hardware::serial`, `fuse`, `hardware::manager`, `hardware::usb::jiggler`, `util`, `web.rs` (→ `web/`), `jsonrpc.rs` (→ `api/`), `app::mdns` (→ `rkvm-net`), `ota/` (→ `version.rs`), `hardware::native::process`, `rkvm_core::lock`, `rkvm_net::mdns::utils`, `hardware::display` / `hardware::native` (JetKVM LCD + LVGL ctrl socket: no LCD and no native client on RustKVM boards), `signaling` (signaling now lives in `web/webrtc_handlers.rs`), `web/socket.rs` (Socket.IO signaling: no client used it), `webrtc::CURRENT_SESSION` (the current session lives only in `AppState`).
 11. **Conservative dep pins** documented in root `Cargo.toml` (post-`cargo update`):
     - `reqwest = 0.12.x` (latest 0.12.28) — `0.13` requires TLS-feature migration; `rustls` feature in 0.13 pulls aws-lc-rs (aarch64 cross-compile hazard).
-    - `webrtc = 0.17.1` — latest stable; `0.20.0-alpha.1` is alpha-only.
+    - `webrtc = 0.17.5` — not lower: `rtp` 0.17.2 panics on a malformed header extension, which one UDP packet from a viewer's address could trigger. `0.21` is a separate migration.
     - `rustls = 0.23.x` (latest 0.23.40) — `0.24.0-dev` is dev-only.
     - `libc = 0.2.x` — `1.0.0` is alpha.
 12. **Internal crates are path deps** (`rkvm-core`, `rkvm-net`, `rkvm-proto`, `rkvm-vision`). When refactoring shared infra, prefer extending these crates over adding `pub mod` to `app/`.

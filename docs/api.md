@@ -219,6 +219,10 @@ enabled the device announces itself under `homeassistant/…/rustkvm_<device id>
 | `rustkvm_app_info` | gauge with build labels |
 | `rustkvm_video_frames_total` | counter (encoded frames; encoding pauses while no session is watching) |
 | `rustkvm_audio_frames_total` | counter |
+| `rustkvm_video_frames_dropped_total` | counter |
+| `rustkvm_video_frame_interval_seconds` | histogram |
+| `rustkvm_video_write_seconds` | histogram |
+| `rustkvm_video_capture_to_send_seconds` | histogram (captured frame to its packets being handed to the network) |
 | `rustkvm_video_pipeline_restarts_total` | counter |
 | `rustkvm_rpc_calls_total{method}` | counter |
 | `rustkvm_rpc_latency_seconds` | histogram |

@@ -6,13 +6,16 @@ use tokio::sync::{RwLock, mpsc};
 use tokio::time::{Duration, Instant, interval};
 use tracing::{debug, info, warn};
 use webrtc::media::Sample;
+use webrtc::rtp::extension::HeaderExtension;
+use webrtc::rtp::extension::playout_delay_extension::PlayoutDelayExtension;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 
 use crate::hardware::v4l2::{
     CaptureProbe, NoTimings, RelockVerdict, RelockWatch, SignalVerdict, SignalWatch, pulse_hotplug,
 };
 use crate::observability::metrics::{
-    VIDEO_FRAME_INTERVAL_SECONDS, VIDEO_FRAMES_DROPPED_TOTAL, VIDEO_WRITE_SECONDS,
+    VIDEO_CAPTURE_TO_SEND_SECONDS, VIDEO_FRAME_INTERVAL_SECONDS, VIDEO_FRAMES_DROPPED_TOTAL,
+    VIDEO_WRITE_SECONDS,
 };
 use crate::pipeline::{
     AudioConfig, FrameGate, H264Profile, PipelineManager, VideoConfig, contains_h264_idr,
@@ -55,9 +58,17 @@ pub async fn set_audio_enabled(enabled: bool) {
 /// Runs audio capture exactly while it is enabled and a viewer has an audio
 /// track attached.
 async fn sync_audio_active() {
-    let wanted = is_audio_enabled() && AUDIO_SINK.read().is_some();
     if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
-        manager.set_audio_active(wanted);
+        manager.set_audio_active(is_audio_enabled() && AUDIO_SINK.read().is_some());
+    }
+}
+
+/// Runs the encoder exactly while a viewer has a video track attached. The
+/// sink is read under the pipeline lock, so when one session ends while
+/// another starts, whichever call comes last still sees the final state.
+async fn sync_encoding_active() {
+    if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
+        manager.set_encoding_active(VIDEO_SINK.read().is_some());
     }
 }
 
@@ -93,7 +104,11 @@ fn send_video_state(state: VideoInputState) {
     }
 }
 
-type VideoFrame = (bytes::Bytes, u64);
+struct VideoFrame {
+    data: bytes::Bytes,
+    pts_us: u64,
+    captured_at: std::time::Instant,
+}
 
 /// Encoded frames that may wait for the WebRTC writer. Sending a 4K IDR
 /// (about 1100 RTP packets) was measured at 25 to 100 ms on the RK3588, during
@@ -120,7 +135,12 @@ static VIDEO_FRAME_TX: tokio::sync::OnceCell<mpsc::Sender<VideoFrame>> =
 fn video_writer_loop(mut rx: mpsc::Receiver<VideoFrame>) {
     tokio::spawn(async move {
         let mut last_pts: Option<u64> = None;
-        while let Some((data, pts)) = rx.recv().await {
+        // Asks the browser to show each frame as soon as it is decoded. Without
+        // it Chromium holds frames in a jitter buffer, and longer still when
+        // audio arrives late, to keep the two in sync. A receiver-side
+        // `jitterBufferTarget` of 0 changes nothing: it only sets the minimum.
+        let play_at_once = [HeaderExtension::PlayoutDelay(PlayoutDelayExtension::new(0, 0))];
+        while let Some(VideoFrame { data, pts_us: pts, captured_at }) = rx.recv().await {
             let dur = match last_pts {
                 Some(prev) if pts > prev => Duration::from_micros(pts - prev),
                 _ => Duration::from_millis(16),
@@ -130,10 +150,11 @@ fn video_writer_loop(mut rx: mpsc::Receiver<VideoFrame>) {
             let Some(track) = VIDEO_SINK.read().clone() else { continue };
             let sample = Sample { data, duration: dur, ..Default::default() };
             let started = Instant::now();
-            if let Err(e) = track.write_sample(&sample).await {
+            if let Err(e) = track.write_sample_with_extensions(&sample, &play_at_once).await {
                 warn!("Failed to write video sample: {}", e);
             }
             VIDEO_WRITE_SECONDS.observe(started.elapsed().as_secs_f64());
+            VIDEO_CAPTURE_TO_SEND_SECONDS.observe(captured_at.elapsed().as_secs_f64());
         }
     });
 }
@@ -192,6 +213,7 @@ pub async fn set_h264_profile(profile: H264Profile) {
 /// viewer is requested once its connection is fully up (see webrtc.rs).
 pub async fn attach_webrtc_sink(track: Arc<TrackLocalStaticSample>) {
     *VIDEO_SINK.write() = Some(track);
+    sync_encoding_active().await;
 }
 
 pub async fn attach_audio_sink(track: Arc<TrackLocalStaticSample>) {
@@ -199,17 +221,28 @@ pub async fn attach_audio_sink(track: Arc<TrackLocalStaticSample>) {
     sync_audio_active().await;
 }
 
-pub async fn detach_webrtc_sink() {
-    *VIDEO_SINK.write() = None;
-    *AUDIO_SINK.write() = None;
-    set_encoding_active(false).await;
+/// Stops sending to the tracks of a session that ended. Tracks that a newer
+/// session has already replaced are left alone: a reload closes the old session
+/// while the new one connects, and must not cut off the new one's picture.
+pub async fn detach_sinks(
+    video: Option<&Arc<TrackLocalStaticSample>>,
+    audio: Option<&Arc<TrackLocalStaticSample>>,
+) {
+    clear_sink(&VIDEO_SINK, video);
+    clear_sink(&AUDIO_SINK, audio);
+    sync_encoding_active().await;
     sync_audio_active().await;
 }
 
-/// Encoding only runs while a session has a video track attached.
-pub async fn set_encoding_active(active: bool) {
-    if let Some(manager) = PIPELINE_MANAGER.lock().await.as_ref() {
-        manager.set_encoding_active(active);
+fn clear_sink(
+    sink: &parking_lot::RwLock<Option<Arc<TrackLocalStaticSample>>>,
+    ended: Option<&Arc<TrackLocalStaticSample>>,
+) {
+    let mut current = sink.write();
+    if let (Some(track), Some(ended)) = (current.as_ref(), ended)
+        && Arc::ptr_eq(track, ended)
+    {
+        *current = None;
     }
 }
 
@@ -266,7 +299,7 @@ async fn start_pipeline(
     let mut gate = FrameGate::default();
     let mut next_recovery: Option<Instant> = None;
     let mut last_frame: Option<Instant> = None;
-    manager.set_video_callback(move |data, pts_us| {
+    manager.set_video_callback(move |data, pts_us, captured_at| {
         let Some(tx) = VIDEO_FRAME_TX.get() else { return };
         // The encoder is paused while nobody watches; that is not a stall.
         let now = Instant::now();
@@ -280,7 +313,7 @@ async fn start_pipeline(
             VIDEO_FRAMES_DROPPED_TOTAL.inc();
             return;
         }
-        if tx.try_send((data, pts_us)).is_err() {
+        if tx.try_send(VideoFrame { data, pts_us, captured_at }).is_err() {
             VIDEO_FRAMES_DROPPED_TOTAL.inc();
             if gate.frame_dropped() && is_h264 {
                 // A keyframe is the largest frame there is: asking for one on

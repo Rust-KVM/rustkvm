@@ -16,7 +16,7 @@ use webrtc::interceptor::registry::Registry;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::rtp_transceiver::rtp_codec::{
-    RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType,
+    RTCRtpCodecCapability, RTCRtpCodecParameters, RTCRtpHeaderExtensionCapability, RTPCodecType,
 };
 use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::rtp_transceiver::{RTCPFeedback, RTCRtpTransceiverInit};
@@ -52,6 +52,8 @@ impl Default for SessionConfig {
 /// High profile, level 5.2: what mpph264enc produces by default.
 const H264_HIGH_FMTP: &str =
     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034";
+
+const PLAYOUT_DELAY_URI: &str = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
 
 /// The H.264 profile the video track sends with. Binding picks the first
 /// negotiated codec matching [`H264_HIGH_FMTP`] (packetization-mode 1 and a
@@ -171,6 +173,14 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
             RTPCodecType::Audio,
         )
         .context("register Opus codec failed")?;
+    // Used by the video writer to turn off the browser's playout buffer.
+    media_engine
+        .register_header_extension(
+            RTCRtpHeaderExtensionCapability { uri: PLAYOUT_DELAY_URI.to_owned() },
+            RTPCodecType::Video,
+            None,
+        )
+        .context("register playout-delay extension failed")?;
 
     let mut registry = Registry::new();
     registry = register_default_interceptors(registry, &mut media_engine)
@@ -305,6 +315,9 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
                     RTCIceConnectionState::Connected => {
                         if !is_connected.swap(true, Ordering::AcqRel) {
                             info!("WebRTC session {} connected", session_id);
+                            // Only now, not when the offer was answered: a viewer
+                            // that never gets connected must not end the working one.
+                            handle_session_takeover(app_state, &session_id).await;
                             increment_session_counter().await;
                             if let Some(sender) = &video_sender {
                                 let codecs = sender.get_parameters().await.rtp_parameters.codecs;
@@ -318,7 +331,6 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
                             }
                             if let Some(track) = video_track.clone() {
                                 video::attach_webrtc_sink(track).await;
-                                video::set_encoding_active(true).await;
                                 info!("Video track attached to WebRTC session {}", session_id);
                             }
                             if let Some(track) = audio_track.clone() {
@@ -333,11 +345,12 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
                             connection_state, session_id
                         );
                         remove_rpc_channel(&session_id);
+                        video::detach_sinks(video_track.as_ref(), audio_track.as_ref()).await;
 
                         if is_connected.swap(false, Ordering::AcqRel)
                             && decrement_session_counter().await == 0
                         {
-                            on_last_session_closed().await;
+                            on_last_session_closed();
                         }
 
                         app_state.remove_session(&session_id).await;
@@ -461,10 +474,9 @@ pub fn get_active_session_count() -> u32 {
     SESSION_COUNTER.load(Ordering::Acquire)
 }
 
-/// Runs when the last connected session goes away: the video sink and any
-/// virtual media served from that browser have nobody left to serve.
-async fn on_last_session_closed() {
-    video::detach_webrtc_sink().await;
+/// Runs when the last connected session goes away: virtual media served from
+/// that browser has no source left.
+fn on_last_session_closed() {
     if let Some(st) = storage_mod::get_virtual_media_state()
         && matches!(st.source, storage_mod::VirtualMediaSource::WebRTC)
     {
@@ -534,14 +546,23 @@ async fn send_ice_candidate(
     }
 }
 
+/// How long the takeover notice may take before the old session is closed anyway.
+const TAKEOVER_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Makes `new_session_id` the current session. The session it replaces is
 /// told (`otherSessionConnected`) and closed a second later, so its browser
 /// can show the takeover notice instead of a dropped connection.
 pub async fn handle_session_takeover(app_state: Arc<AppState>, new_session_id: &str) {
     let Some(old_id) = app_state.take_over(new_session_id.into()).await else { return };
 
-    match get_rpc_channel(&old_id) {
-        Some(channel) => {
+    // Spawned: sending to a browser that has gone away can wait on its data
+    // channel, and the new session must not wait for that.
+    tokio::spawn(async move {
+        let notice = async {
+            let Some(channel) = get_rpc_channel(&old_id) else {
+                warn!("No RPC channel available for old session {old_id}");
+                return;
+            };
             match crate::api::events::notify(
                 &channel,
                 "otherSessionConnected",
@@ -552,11 +573,10 @@ pub async fn handle_session_takeover(app_state: Arc<AppState>, new_session_id: &
                 Ok(()) => info!("Sent otherSessionConnected to old session {old_id}"),
                 Err(e) => warn!("Failed to send otherSessionConnected to session {old_id}: {e}"),
             }
+        };
+        if tokio::time::timeout(TAKEOVER_NOTICE_TIMEOUT, notice).await.is_err() {
+            warn!("Timed out telling old session {old_id} about the takeover");
         }
-        None => warn!("No RPC channel available for old session {old_id}"),
-    }
-
-    tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         if app_state.remove_session(&old_id).await.is_some() {
             info!("Closed previous session {old_id}");

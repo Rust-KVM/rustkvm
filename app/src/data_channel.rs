@@ -249,16 +249,18 @@ pub async fn route_data_channel(channel: Arc<RTCDataChannel>, session: &Session)
 
 async fn setup_rpc_channel(channel: Arc<RTCDataChannel>, session: &Session) {
     let session_id = session.id.clone();
-    let rpc_channel = channel.clone();
+    // Weak: the channel owns this handler, so a strong reference would keep
+    // every ended session's channel alive.
+    let rpc_channel = Arc::downgrade(&channel);
 
-    crate::webrtc::store_rpc_channel(session_id.clone(), rpc_channel.clone());
+    crate::webrtc::store_rpc_channel(session_id.clone(), channel.clone());
 
     channel.on_message(Box::new(move |msg: DataChannelMessage| {
         let session_id = session_id.clone();
-        let rpc_channel = rpc_channel.clone();
+        let rpc_channel = rpc_channel.upgrade();
         Box::pin(async move {
             let mut session_with_rpc = Session::new(session_id);
-            session_with_rpc.rpc_channel = Some(rpc_channel);
+            session_with_rpc.rpc_channel = rpc_channel;
             handle_rpc_message(msg, &session_with_rpc).await;
         })
     }));
@@ -330,10 +332,12 @@ async fn setup_hidrpc_channel(channel: Arc<RTCDataChannel>, reliable: bool) {
 
     if reliable {
         let label_close = label.clone();
+        let closed = Arc::downgrade(&channel);
         channel.on_close(Box::new(move || {
             let label = label_close.clone();
+            let closed = closed.clone();
             Box::pin(async move {
-                crate::hidrpc::clear_reliable_channel();
+                crate::hidrpc::clear_reliable_channel(&closed);
                 info!("hidrpc channel '{}' closed", label);
             })
         }));

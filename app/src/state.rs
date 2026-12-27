@@ -8,7 +8,7 @@ use crate::session::Session;
 
 /// Live WebRTC sessions and the one that currently owns the device.
 ///
-/// "Current" is the session whose offer was accepted last: it receives
+/// "Current" is the session that connected last: it receives
 /// device events and takes over from the one before it. There is exactly one
 /// place that records it, here; connection counting for the video pipeline is
 /// separate (`webrtc::get_active_session_count`).

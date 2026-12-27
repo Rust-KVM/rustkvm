@@ -38,11 +38,14 @@ pub struct CloudWebSocketClient {
     token: String,
     device_id: String,
     write_tx: Option<tokio::sync::mpsc::UnboundedSender<Message>>,
+    /// The session negotiated last over this socket, which the ICE candidates
+    /// that follow its offer belong to.
+    session_id: parking_lot::Mutex<Option<String>>,
 }
 
 impl CloudWebSocketClient {
     pub fn new(url: String, token: String, device_id: String) -> Self {
-        Self { url, token, device_id, write_tx: None }
+        Self { url, token, device_id, write_tx: None, session_id: parking_lot::Mutex::new(None) }
     }
 
     pub async fn connect(&mut self) -> Result<()> {
@@ -141,8 +144,9 @@ impl CloudWebSocketClient {
                         let candidate_json = serde_json::to_string(data)?;
                         use crate::web::get_global_app_state;
                         let app_state = get_global_app_state();
-                        if let Some(current_id) = app_state.get_current_session().await {
-                            if let Some(session) = app_state.get_session(&current_id).await {
+                        let session_id = self.session_id.lock().clone();
+                        if let Some(session_id) = session_id {
+                            if let Some(session) = app_state.get_session(&session_id).await {
                                 if let Err(e) = session.add_ice_candidate(&candidate_json).await {
                                     warn!("Failed to add ICE candidate: {}", e);
                                 }
@@ -150,7 +154,7 @@ impl CloudWebSocketClient {
                                 warn!("No session found for ICE candidate");
                             }
                         } else {
-                            warn!("No current session for ICE candidate");
+                            warn!("No cloud session for ICE candidate");
                         }
                     }
                 }
@@ -225,13 +229,17 @@ impl CloudWebSocketClient {
             anyhow::anyhow!("Failed to create WebRTC session: {}", e)
         })?;
 
-        let answer = session.exchange_offer(&request.sd, false).await.map_err(|e| {
-            error!("Failed to exchange SDP offer: {}", e);
-            anyhow::anyhow!("Failed to exchange SDP offer: {}", e)
-        })?;
-
         app_state.add_session(session.clone()).await;
-        crate::webrtc::handle_session_takeover(app_state.clone(), &session.id).await;
+        *self.session_id.lock() = Some(session_id);
+
+        let answer = match session.exchange_offer(&request.sd, false).await {
+            Ok(answer) => answer,
+            Err(e) => {
+                error!("Failed to exchange SDP offer: {}", e);
+                app_state.remove_session(&session.id).await;
+                anyhow::bail!("Failed to exchange SDP offer: {e}");
+            }
+        };
 
         self.send_session_response(&answer, &session.id).await?;
 
