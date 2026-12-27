@@ -317,7 +317,9 @@ async fn setup_disk_channel(channel: Arc<RTCDataChannel>, session: &Session) {
 }
 
 async fn setup_hidrpc_channel(channel: Arc<RTCDataChannel>, reliable: bool) {
-    let reliable_id = reliable.then(|| crate::hidrpc::install_reliable_channel(channel.clone()));
+    if reliable {
+        crate::hidrpc::install_reliable_channel(channel.clone());
+    }
 
     let label = channel.label().to_string();
     channel.on_message(Box::new(move |msg: DataChannelMessage| {
@@ -326,12 +328,14 @@ async fn setup_hidrpc_channel(channel: Arc<RTCDataChannel>, reliable: bool) {
         })
     }));
 
-    if let Some(id) = reliable_id {
+    if reliable {
         let label_close = label.clone();
+        let closed = Arc::downgrade(&channel);
         channel.on_close(Box::new(move || {
             let label = label_close.clone();
+            let closed = closed.clone();
             Box::pin(async move {
-                crate::hidrpc::clear_reliable_channel(id);
+                crate::hidrpc::clear_reliable_channel(&closed);
                 info!("hidrpc channel '{}' closed", label);
             })
         }));

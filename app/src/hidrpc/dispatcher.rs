@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
 use once_cell::sync::Lazy;
@@ -30,39 +30,41 @@ static DISPATCHER: Lazy<Mutex<DispatcherState>> =
 static MACRO_LANE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Bumped by an explicit cancel: drops the running macro and every queued one.
 static CANCEL_ALL_EPOCH: AtomicU64 = AtomicU64::new(0);
-/// Identifies the web UI's data channel. Bumped when it closes or another one
+/// Bumped when the web UI's data channel closes or another session's channel
 /// replaces it: drops only macros it started.
 static CHANNEL_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-/// Makes `ch` the web UI's channel and returns the id `clear_reliable_channel`
-/// takes. The client it replaces can no longer let go of what it holds, so its
-/// macros are cancelled and its keys and buttons released.
-pub fn install_reliable_channel(ch: Arc<RTCDataChannel>) -> u64 {
-    let id = replace_channel(&mut DISPATCHER.lock(), Some(ch));
-    release_held_input();
-    info!("hidrpc reliable channel installed");
-    id
-}
-
-/// Ends the web UI's channel. A takeover closes the old channel after the new one
-/// is installed; `id` keeps that from ending the new client's input.
-pub fn clear_reliable_channel(id: u64) {
+/// The client `ch` replaces can no longer let go of what it holds, so its macros
+/// are cancelled and its keys and buttons released.
+pub fn install_reliable_channel(ch: Arc<RTCDataChannel>) {
     {
         let mut s = DISPATCHER.lock();
-        if CHANNEL_EPOCH.load(Ordering::SeqCst) != id {
+        drop_channel_macros(&s);
+        s.reliable_channel = Some(ch);
+    }
+    release_held_input();
+    info!("hidrpc reliable channel installed");
+}
+
+/// Forgets a channel that closed. A no-op when a newer session's channel has
+/// already replaced it: the old session closes after the new one connected.
+pub fn clear_reliable_channel(closed: &Weak<RTCDataChannel>) {
+    {
+        let mut s = DISPATCHER.lock();
+        if !s.reliable_channel.as_ref().is_some_and(|ch| Arc::as_ptr(ch) == closed.as_ptr()) {
             return;
         }
-        replace_channel(&mut s, None);
+        s.reliable_channel = None;
+        drop_channel_macros(&s);
     }
     release_held_input();
 }
 
-fn replace_channel(s: &mut DispatcherState, ch: Option<Arc<RTCDataChannel>>) -> u64 {
-    s.reliable_channel = ch;
+fn drop_channel_macros(s: &DispatcherState) {
+    CHANNEL_EPOCH.fetch_add(1, Ordering::SeqCst);
     if let Some((token, true)) = &s.running_macro {
         token.cancel();
     }
-    CHANNEL_EPOCH.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// Releases the keys and mouse buttons a client left pressed on the host, which
