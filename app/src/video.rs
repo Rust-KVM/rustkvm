@@ -6,13 +6,16 @@ use tokio::sync::{RwLock, mpsc};
 use tokio::time::{Duration, Instant, interval};
 use tracing::{debug, info, warn};
 use webrtc::media::Sample;
+use webrtc::rtp::extension::HeaderExtension;
+use webrtc::rtp::extension::playout_delay_extension::PlayoutDelayExtension;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 
 use crate::hardware::v4l2::{
     CaptureProbe, NoTimings, RelockVerdict, RelockWatch, SignalVerdict, SignalWatch, pulse_hotplug,
 };
 use crate::observability::metrics::{
-    VIDEO_FRAME_INTERVAL_SECONDS, VIDEO_FRAMES_DROPPED_TOTAL, VIDEO_WRITE_SECONDS,
+    VIDEO_CAPTURE_TO_SEND_SECONDS, VIDEO_FRAME_INTERVAL_SECONDS, VIDEO_FRAMES_DROPPED_TOTAL,
+    VIDEO_WRITE_SECONDS,
 };
 use crate::pipeline::{
     AudioConfig, FrameGate, H264Profile, PipelineManager, VideoConfig, contains_h264_idr,
@@ -93,7 +96,11 @@ fn send_video_state(state: VideoInputState) {
     }
 }
 
-type VideoFrame = (bytes::Bytes, u64);
+struct VideoFrame {
+    data: bytes::Bytes,
+    pts_us: u64,
+    captured_at: std::time::Instant,
+}
 
 /// Encoded frames that may wait for the WebRTC writer. Sending a 4K IDR
 /// (about 1100 RTP packets) was measured at 25 to 100 ms on the RK3588, during
@@ -120,7 +127,12 @@ static VIDEO_FRAME_TX: tokio::sync::OnceCell<mpsc::Sender<VideoFrame>> =
 fn video_writer_loop(mut rx: mpsc::Receiver<VideoFrame>) {
     tokio::spawn(async move {
         let mut last_pts: Option<u64> = None;
-        while let Some((data, pts)) = rx.recv().await {
+        // Asks the browser to show each frame as soon as it is decoded. Without
+        // it Chromium holds frames in a jitter buffer, and longer still when
+        // audio arrives late, to keep the two in sync. A receiver-side
+        // `jitterBufferTarget` of 0 changes nothing: it only sets the minimum.
+        let play_at_once = [HeaderExtension::PlayoutDelay(PlayoutDelayExtension::new(0, 0))];
+        while let Some(VideoFrame { data, pts_us: pts, captured_at }) = rx.recv().await {
             let dur = match last_pts {
                 Some(prev) if pts > prev => Duration::from_micros(pts - prev),
                 _ => Duration::from_millis(16),
@@ -130,10 +142,11 @@ fn video_writer_loop(mut rx: mpsc::Receiver<VideoFrame>) {
             let Some(track) = VIDEO_SINK.read().clone() else { continue };
             let sample = Sample { data, duration: dur, ..Default::default() };
             let started = Instant::now();
-            if let Err(e) = track.write_sample(&sample).await {
+            if let Err(e) = track.write_sample_with_extensions(&sample, &play_at_once).await {
                 warn!("Failed to write video sample: {}", e);
             }
             VIDEO_WRITE_SECONDS.observe(started.elapsed().as_secs_f64());
+            VIDEO_CAPTURE_TO_SEND_SECONDS.observe(captured_at.elapsed().as_secs_f64());
         }
     });
 }
@@ -266,7 +279,7 @@ async fn start_pipeline(
     let mut gate = FrameGate::default();
     let mut next_recovery: Option<Instant> = None;
     let mut last_frame: Option<Instant> = None;
-    manager.set_video_callback(move |data, pts_us| {
+    manager.set_video_callback(move |data, pts_us, captured_at| {
         let Some(tx) = VIDEO_FRAME_TX.get() else { return };
         // The encoder is paused while nobody watches; that is not a stall.
         let now = Instant::now();
@@ -280,7 +293,7 @@ async fn start_pipeline(
             VIDEO_FRAMES_DROPPED_TOTAL.inc();
             return;
         }
-        if tx.try_send((data, pts_us)).is_err() {
+        if tx.try_send(VideoFrame { data, pts_us, captured_at }).is_err() {
             VIDEO_FRAMES_DROPPED_TOTAL.inc();
             if gate.frame_dropped() && is_h264 {
                 // A keyframe is the largest frame there is: asking for one on

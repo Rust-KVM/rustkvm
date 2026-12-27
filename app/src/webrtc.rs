@@ -16,7 +16,7 @@ use webrtc::interceptor::registry::Registry;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::rtp_transceiver::rtp_codec::{
-    RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType,
+    RTCRtpCodecCapability, RTCRtpCodecParameters, RTCRtpHeaderExtensionCapability, RTPCodecType,
 };
 use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::rtp_transceiver::{RTCPFeedback, RTCRtpTransceiverInit};
@@ -52,6 +52,8 @@ impl Default for SessionConfig {
 /// High profile, level 5.2: what mpph264enc produces by default.
 const H264_HIGH_FMTP: &str =
     "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640034";
+
+const PLAYOUT_DELAY_URI: &str = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
 
 /// The H.264 profile the video track sends with. Binding picks the first
 /// negotiated codec matching [`H264_HIGH_FMTP`] (packetization-mode 1 and a
@@ -171,6 +173,14 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
             RTPCodecType::Audio,
         )
         .context("register Opus codec failed")?;
+    // Used by the video writer to turn off the browser's playout buffer.
+    media_engine
+        .register_header_extension(
+            RTCRtpHeaderExtensionCapability { uri: PLAYOUT_DELAY_URI.to_owned() },
+            RTPCodecType::Video,
+            None,
+        )
+        .context("register playout-delay extension failed")?;
 
     let mut registry = Registry::new();
     registry = register_default_interceptors(registry, &mut media_engine)

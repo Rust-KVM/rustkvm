@@ -449,9 +449,11 @@ impl VideoPipeline {
         Ok(())
     }
 
+    /// Calls `callback` with each encoded frame, its timestamp in microseconds
+    /// and the time its raw frame was captured.
     pub fn set_frame_callback<F>(&self, mut callback: F)
     where
-        F: FnMut(bytes::Bytes, u64) + Send + 'static,
+        F: FnMut(bytes::Bytes, u64, std::time::Instant) + Send + 'static,
     {
         tracing::info!("Setting video frame callback on appsink");
 
@@ -474,13 +476,23 @@ impl VideoPipeline {
                     } else {
                         start_time.elapsed().as_micros() as u64
                     };
+                    // v4l2src stamps a frame with the running time at which the
+                    // receiver finished writing it, so its age is what capture
+                    // hand-over and encoding took so far.
+                    let age = appsink
+                        .current_running_time()
+                        .zip(buffer.pts())
+                        .map(|(now, pts)| now.saturating_sub(pts).into())
+                        .unwrap_or_default();
+                    let now = std::time::Instant::now();
+                    let captured_at = now.checked_sub(age).unwrap_or(now);
 
                     let mapped =
                         buffer.into_mapped_buffer_readable().map_err(|_| gst::FlowError::Error)?;
                     let bytes = bytes::Bytes::from_owner(mapped);
 
                     crate::observability::metrics::VIDEO_FRAMES_TOTAL.inc();
-                    callback(bytes, pts_us);
+                    callback(bytes, pts_us, captured_at);
 
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -931,7 +943,7 @@ impl PipelineManager {
 
     pub fn set_video_callback<F>(&self, callback: F)
     where
-        F: FnMut(bytes::Bytes, u64) + Send + 'static,
+        F: FnMut(bytes::Bytes, u64, std::time::Instant) + Send + 'static,
     {
         self.video.set_frame_callback(callback);
     }
