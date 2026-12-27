@@ -1,0 +1,14 @@
+# UI demo without a device: `cd crates/rkvm-web/demo && trunk serve`, then open
+# http://localhost:9000. Builds into demo/dist, never into the ../dist that the
+# device binary embeds.
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "./"
+
+[watch]
+watch = ["..", "../../rkvm-proto"]
+ignore = ["dist", "../dist", "../target"]
+
+[serve]
+port = 9000

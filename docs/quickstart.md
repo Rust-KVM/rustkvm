@@ -5,7 +5,8 @@ from source want [getting-started.md](getting-started.md) instead.
 
 ## You need
 
-- The RustKVM RK3588 board, its power supply, an HDMI cable and a USB data cable
+- A FriendlyElec NanoPC-T6 (the only board the release image is verified on, see
+  [Supported boards](../README.md#supported-boards)), its power supply, an HDMI cable and a USB data cable
 - A microSD card (8 GB or larger) and a computer to write it
 - Ethernet on the same network as the browser you will use
 

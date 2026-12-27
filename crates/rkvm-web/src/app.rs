@@ -166,19 +166,14 @@ pub fn App() -> impl IntoView {
                     let client = RpcClient::new(peer.rpc.clone());
 
                     client.on_event(move |method, params| {
-                        let Some(params) = params else { return };
-                        match method.as_str() {
-                            EVENT_VIDEO_INPUT_STATE => video_info.set(parse_video(&params)),
-                            "keyboardLedState" => leds.set(parse_leds(&params)),
+                        match (method.as_str(), params) {
+                            (EVENT_VIDEO_INPUT_STATE, Some(p)) => video_info.set(parse_video(&p)),
+                            ("keyboardLedState", Some(p)) => leds.set(parse_leds(&p)),
+                            // The device tells the old session before it hands
+                            // the connection to a newer browser; that one must
+                            // not be fought for by reconnecting.
+                            ("otherSessionConnected", _) => taken_over.set(true),
                             _ => {}
-                        }
-                    });
-                    // The device tells the old session before it hands the
-                    // connection to a newer browser; that one must not be
-                    // fought for by reconnecting.
-                    client.on_event(move |method, _| {
-                        if method == "otherSessionConnected" {
-                            taken_over.set(true);
                         }
                     });
 

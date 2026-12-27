@@ -92,6 +92,7 @@ impl RpcClient {
         Rc::new(Self { channel, pending, events, next_id: Cell::new(0), failsafe_reason })
     }
 
+    /// Sets the one handler for device events; a second call replaces it.
     pub fn on_event(&self, handler: impl Fn(String, Option<Value>) + 'static) {
         *self.events.borrow_mut() = Some(Box::new(handler));
     }

@@ -11,7 +11,6 @@ use crate::tls;
 
 mod auth;
 mod device;
-mod pprof;
 mod ratelimit;
 mod routes;
 mod storage;
@@ -40,7 +39,6 @@ pub async fn init() -> Result<JoinHandle<()>> {
         .push(Router::with_path("/robots.txt").get(device::handle_robots_txt))
         .push(routes::init_protected_routes().await?)
         .push(routes::init_public_routes().await?)
-        .push(routes::init_developer_routes().await?)
         .push(routes::init_static_routes().await?);
 
     let doc = OpenApi::new("rustkvm api", "0.0.1").merge_router(&app);

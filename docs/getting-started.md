@@ -14,7 +14,7 @@ scripts/devkit.sh firmware                   # out/firmware/ (optional)
 
 | Item | Notes |
 | --- | --- |
-| RK3588 board | With an **HDMI input** (HDMI-RX) and a USB port that supports **device / OTG mode** |
+| RK3588 board | NanoPC-T6 is the verified one ([others](../README.md#supported-boards)). With an **HDMI input** (HDMI-RX) and a USB port that supports **device / OTG mode** |
 | RustKVM firmware image | `rustkvm-rk3588-<version>-sd.img.gz` or `-eflasher.img.gz`, from a release or your own `out/firmware/` |
 | microSD card | 8 GB or larger |
 | HDMI cable | Target's video output → board's HDMI input |
