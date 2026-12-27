@@ -19,7 +19,7 @@ scripts/devkit.sh firmware                   # out/firmware/ (optional)
 | microSD card | 8 GB or larger |
 | HDMI cable | Target's video output → board's HDMI input |
 | USB cable | Board's OTG port → a USB port on the target (keyboard, mouse and virtual media) |
-| Network | Ethernet or Wi-Fi on the same network as your browser |
+| Network | Ethernet, on the same network as your browser (the firmware has no Wi-Fi support) |
 | Optional | ATX extension wired to the target's front-panel header, DC power extension |
 
 ## 2. Flash the firmware
@@ -50,12 +50,10 @@ Then, from the repository:
 
 The script builds `rustkvm_app` (with the self-built `stage2` toolchain if you have one,
 otherwise in the devkit), stops the running instance gracefully, copies the binary to
-`/userdata/rustkvm/bin/` and opens an SSH session on the board. Start the service from
-that session:
+`/userdata/rustkvm/bin/` and starts it again. To follow the log:
 
 ```bash
-/etc/init.d/S99rustkvm restart
-tail -f /userdata/rustkvm/log/rustkvm_app.log
+ssh root@<device_ip> tail -f /userdata/rustkvm/log/rustkvm_app.log
 ```
 
 > [!WARNING]
@@ -112,7 +110,7 @@ from `/usr/lib/rustkvm/` again.
 | --- | --- |
 | Black video | HDMI cable and source resolution; `getVideoState` / `GET /device/health` report signal and errors; `restartVideoPipeline` restarts the pipeline. |
 | Keyboard or mouse does nothing | The OTG cable must go to a data-capable port; `getUSBState` should report `configured`. |
-| `Text file busy` on redeploy | Run `killall rustkvm_app` and wait before copying. Only if that fails: `killall -9 rustkvm_app; sleep 2`. |
+| `Text file busy` on redeploy | Copy the binary to `rustkvm_app.new` and `mv` it into place. Never `killall -9 rustkvm_app`: the watchdog reboots the board. |
 | Browser cannot reach `rustkvm.local` | mDNS may be blocked on your network; use the IP address. |
 | `ssh: connect ... refused` | Developer mode is off, or the key was not saved (step 3) |
 | Locked out after failed logins | Login is rate-limited with exponential backoff (up to 2 hours); wait or restart the service. |
