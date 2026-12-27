@@ -10,10 +10,10 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    HtmlVideoElement, MediaStream, RtcDataChannel, RtcDataChannelInit, RtcDataChannelState,
-    RtcIceCandidateInit, RtcIceConnectionState, RtcPeerConnection, RtcPeerConnectionIceEvent,
-    RtcRtpTransceiverDirection, RtcRtpTransceiverInit, RtcSdpType, RtcSessionDescriptionInit,
-    RtcTrackEvent,
+    HtmlAudioElement, HtmlVideoElement, MediaStream, RtcDataChannel, RtcDataChannelInit,
+    RtcDataChannelState, RtcIceCandidateInit, RtcIceConnectionState, RtcPeerConnection,
+    RtcPeerConnectionIceEvent, RtcRtpTransceiverDirection, RtcRtpTransceiverInit, RtcSdpType,
+    RtcSessionDescriptionInit, RtcTrackEvent,
 };
 
 pub struct Peer {
@@ -91,13 +91,6 @@ pub async fn watch(peer: &Peer, cancelled: impl Fn() -> bool) -> Option<String> 
 /// older one. Browsers without either simply ignore the extra property.
 /// Audio keeps its buffer: without one it crackles on every late packet.
 fn play_out_immediately(ev: &RtcTrackEvent) {
-    let kind = js_sys::Reflect::get(ev, &"track".into())
-        .and_then(|t| js_sys::Reflect::get(&t, &"kind".into()))
-        .ok()
-        .and_then(|k| k.as_string());
-    if kind.as_deref() != Some("video") {
-        return;
-    }
     let Ok(receiver) = js_sys::Reflect::get(ev, &"receiver".into()) else {
         return;
     };
@@ -106,7 +99,43 @@ fn play_out_immediately(ev: &RtcTrackEvent) {
     }
 }
 
-pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
+/// Starts `audio` if the browser is holding it back. Sound may only start after
+/// the user has clicked or pressed a key on the page, so this is called again on
+/// such input; until then the browser refuses and the error means nothing.
+pub fn play_audio(audio: &HtmlAudioElement) {
+    if !audio.paused() || audio.muted() || audio.src_object().is_none() {
+        return;
+    }
+    if let Ok(started) = audio.play() {
+        spawn_local(async move {
+            let _ = JsFuture::from(started).await;
+        });
+    }
+}
+
+/// Adds `stereo=1` to the Opus format in our offer. Without it Chrome and
+/// Safari decode Opus to mono, whatever the device sends (RFC 7587, 6.1).
+fn with_stereo_opus(sdp: &str) -> String {
+    let fmtp = sdp.lines().find_map(|line| {
+        let (payload_type, codec) = line.strip_prefix("a=rtpmap:")?.split_once(' ')?;
+        codec.starts_with("opus/").then(|| format!("a=fmtp:{payload_type} "))
+    });
+    let Some(fmtp) = fmtp else { return sdp.to_string() };
+    sdp.lines()
+        .map(|line| {
+            if line.starts_with(&fmtp) && !line.contains("stereo=") {
+                format!("{line};stereo=1\r\n")
+            } else {
+                format!("{line}\r\n")
+            }
+        })
+        .collect()
+}
+
+/// Connects to the device. Sound plays in its own element: a browser that will
+/// not start sound yet pauses the whole element, and that must not be the
+/// picture.
+pub async fn connect(video: &HtmlVideoElement, audio: &HtmlAudioElement) -> Result<Peer, String> {
     let pc = RtcPeerConnection::new().map_err(js_err("RtcPeerConnection::new"))?;
 
     let tinit = RtcRtpTransceiverInit::new();
@@ -116,10 +145,16 @@ pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
 
     {
         let video = video.clone();
+        let audio = audio.clone();
         let on_track = Closure::<dyn FnMut(RtcTrackEvent)>::new(move |ev: RtcTrackEvent| {
-            play_out_immediately(&ev);
-            if let Some(stream) = ev.streams().get(0).dyn_ref::<MediaStream>() {
-                video.set_src_object(Some(stream));
+            let streams = ev.streams();
+            let stream = streams.get(0).dyn_into::<MediaStream>().ok();
+            if ev.track().kind() == "audio" {
+                audio.set_src_object(stream.as_ref());
+                play_audio(&audio);
+            } else {
+                play_out_immediately(&ev);
+                video.set_src_object(stream.as_ref());
             }
         });
         pc.set_ontrack(Some(on_track.as_ref().unchecked_ref()));
@@ -162,6 +197,9 @@ pub async fn connect(video: &HtmlVideoElement) -> Result<Peer, String> {
         .await
         .map_err(js_err("createOffer"))?
         .unchecked_into::<RtcSessionDescriptionInit>();
+    if let Some(sdp) = offer.get_sdp() {
+        offer.set_sdp(&with_stereo_opus(&sdp));
+    }
     JsFuture::from(pc.set_local_description(&offer))
         .await
         .map_err(js_err("setLocalDescription"))?;

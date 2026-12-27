@@ -199,6 +199,8 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
         "rustkvm".to_owned(),
     ));
 
+    // Its own stream id: browsers keep tracks of one stream in sync by delaying
+    // the earlier one, so the audio buffer held back the picture.
     let audio_track = Arc::new(TrackLocalStaticSample::new(
         RTCRtpCodecCapability {
             mime_type: MIME_TYPE_OPUS.to_owned(),
@@ -208,7 +210,7 @@ pub async fn new_session(config: SessionConfig, session_id: String) -> anyhow::R
             ..Default::default()
         },
         "audio".to_owned(),
-        "rustkvm".to_owned(),
+        "rustkvm-audio".to_owned(),
     ));
 
     info!("Created video and audio tracks");
