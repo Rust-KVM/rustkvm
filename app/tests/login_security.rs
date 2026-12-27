@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+use rustkvm::cloud::WebRTCSessionRequest;
 use rustkvm::config::ConfigManager;
 use rustkvm::config::persistence::ConfigPersistence;
 use rustkvm::dev_mode::validate_ssh_keys;
@@ -204,4 +205,19 @@ fn every_ssh_key_line_must_be_usable() {
     }
     let error = check(&format!("{KEY}\nssh-ed25519 AAAA")).expect_err("second line is broken");
     assert!(error.contains("line 2"), "{error}");
+}
+
+#[test]
+fn cloud_offer_must_carry_the_google_identity() {
+    let offer = serde_json::json!({ "sd": "c2Rw", "ip": null, "iceServers": [] });
+    assert!(serde_json::from_value::<WebRTCSessionRequest>(offer.clone()).is_err());
+
+    for name in ["OidcGoogle", "oidcGoogle"] {
+        let mut offer = offer.clone();
+        offer[name] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<WebRTCSessionRequest>(offer.clone()).is_err());
+        offer[name] = "token".into();
+        let request: WebRTCSessionRequest = serde_json::from_value(offer).expect("offer");
+        assert_eq!(request.oidc_google, "token");
+    }
 }
