@@ -22,6 +22,7 @@ are pending (PR #29); until they land, updates mean reflashing or `dev_deploy.sh
 | `rustkvm_app-aarch64-unknown-linux-gnu` + `.sha256` | `release.yml` (the pair OTA will install) |
 | `BUILD_INFO` | `release.yml` |
 | `rustkvm-X.Y.Z-source.tar.gz` | `release.yml` via `scripts/gpl-source-bundle.sh` |
+| `THIRD-PARTY-LICENSES.txt` | `release.yml` via `scripts/third-party-licenses.sh` (notices of every Rust crate in the app and the frontend) |
 | `SHA256SUMS` + `SHA256SUMS.asc` | `release.yml`, signed with the release key |
 | `rustkvm-rk3588-<fw>-sd.img.gz`, `-eflasher.img.gz`, `.release` | `scripts/release-firmware.sh` from a local firmware build |
 | `rustkvm-rk3588-<fw>.SHA256SUMS` + `.asc` | `scripts/release-firmware.sh` |

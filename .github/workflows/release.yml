@@ -58,6 +58,13 @@ jobs:
         run: scripts/build-app.sh
       - name: GPL source bundle
         run: OUT=out/app scripts/gpl-source-bundle.sh
+      # Installed outside the checkout: its .cargo/config.toml points pkg-config
+      # at the RK3588 sysroot, which is wrong for a host tool.
+      - name: Install cargo-about
+        working-directory: /
+        run: cargo install --locked cargo-about@0.9.3 --features cli
+      - name: Third-party licences
+        run: scripts/third-party-licenses.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets

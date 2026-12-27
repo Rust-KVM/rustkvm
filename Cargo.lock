@@ -1937,7 +1937,7 @@ dependencies = [
 [[package]]
 name = "id_token_verifier"
 version = "0.1.5"
-source = "git+https://github.com/foxxcn/id_token_verifier.git?tag=rustkvm#d0ea18e5f0e90968c3b55137bbee44b503531e17"
+source = "git+https://github.com/foxxcn/id_token_verifier.git?rev=d0ea18e5f0e90968c3b55137bbee44b503531e17#d0ea18e5f0e90968c3b55137bbee44b503531e17"
 dependencies = [
  "backoff-config",
  "backon",

@@ -131,8 +131,16 @@ aarch64-unknown-linux-gnu --release -p rkvm-vision --example ocr_image`, then
 
 | Component | Source | Licence |
 | --- | --- | --- |
-| `librknnrt.so` 2.5.0 | [airockchip/rknn-toolkit2](https://github.com/airockchip/rknn-toolkit2) `rknpu2/runtime/Linux/librknn_api/aarch64` | Rockchip **RKNN SDK License**: closed-source binary, royalty-free use and redistribution for products built on Rockchip chips, no reverse engineering. Shipped next to the models with its licence text, never inside the app binary. |
+| `librknnrt.so` 2.5.0 | [airockchip/rknn-toolkit2](https://github.com/airockchip/rknn-toolkit2) `rknpu2/runtime/Linux/librknn_api/aarch64` | Rockchip [RKNN SDK License](https://github.com/airockchip/rknn-toolkit2/blob/v2.5.0/LICENSE): closed-source, royalty-free, no reverse engineering. See below before passing it on. |
 | `rknn-toolkit2` 2.5.0 | PyPI | Same RKNN SDK License; used only on the build host to convert models. |
 | PP-OCRv4 models and dictionary | PaddleOCR via rknn_model_zoo | Apache-2.0 |
 | `rknpu2-sys` crate (C types) | crates.io | MIT OR Apache-2.0 |
 | RKNPU kernel driver | Rockchip / FriendlyELEC kernel | GPL-2.0 |
+
+RustKVM releases and firmware images do not contain `librknnrt.so`; whoever runs
+`scripts/vision-models.sh` downloads it from Rockchip under Rockchip's terms. Section
+1.1 of the RKNN SDK License allows redistributing "modifications or derivative works
+that are made by You", "solely for the design, development and testing of applications"
+for Rockchip products. It does not say that the unmodified library may be passed on, so
+get Rockchip's written permission before preinstalling it on units or publishing the
+OCR bundle.
