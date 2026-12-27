@@ -58,7 +58,13 @@ pub async fn health_report() -> HealthReport {
     let video_state = crate::video::get_video_state().await;
     let usb_state = crate::api::handlers::usb::get_usb_state().unwrap_or_default();
     let network = crate::api::handlers::network::get_network_state().unwrap_or_else(|_| {
-        NetworkStateResponse { online: false, ip: String::new(), gateway: None, dns: Vec::new() }
+        NetworkStateResponse {
+            online: false,
+            ip: String::new(),
+            gateway: None,
+            dns: Vec::new(),
+            ports: Vec::new(),
+        }
     });
     let failsafe = crate::api::handlers::system::get_failsafe_mode().unwrap_or_default();
     let virtual_media_mounted = crate::hardware::usb::storage::get_virtual_media_state().is_some();

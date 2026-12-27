@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
@@ -26,6 +27,14 @@ fn audio_bitrate_in_range(s: &str) -> Result<i32, String> {
         Ok(value)
     } else {
         Err(format!("Audio bitrate must be between 4000 and 650000, got {}", value))
+    }
+}
+
+fn host_label(s: &str) -> Result<String, String> {
+    if crate::network::is_host_label(s) {
+        Ok(s.to_string())
+    } else {
+        Err("use letters, digits and hyphens, without a domain".to_string())
     }
 }
 
@@ -192,13 +201,19 @@ pub struct AudioArgs {
 #[derive(Parser, Debug)]
 #[command(next_help_heading = "Network Options")]
 pub struct NetworkArgs {
-    #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:8000", env = "RUSTKVM_HTTP_ADDR")]
-    pub http_addr: String,
+    #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:80", env = "RUSTKVM_HTTP_ADDR")]
+    pub http_addr: SocketAddr,
 
-    #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:8443", env = "RUSTKVM_HTTPS_ADDR")]
-    pub https_addr: String,
+    #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:443", env = "RUSTKVM_HTTPS_ADDR")]
+    pub https_addr: SocketAddr,
 
-    #[arg(long, value_name = "HOSTNAME", default_value = "rustkvm", env = "RUSTKVM_MDNS_HOSTNAME")]
+    #[arg(
+        long,
+        value_name = "HOSTNAME",
+        default_value = "rustkvm",
+        value_parser = host_label,
+        env = "RUSTKVM_MDNS_HOSTNAME"
+    )]
     pub mdns_hostname: String,
 
     #[arg(long, env = "RUSTKVM_MDNS_DISABLE")]

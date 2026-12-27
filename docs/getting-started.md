@@ -76,8 +76,9 @@ from `/usr/lib/rustkvm/` again.
 ## 5. First login
 
 1. Open `https://<device_ip>/` or `https://rustkvm.local/` (mDNS).
-2. Accept the self-signed certificate. It is generated at every start, so browsers
-   warn until you install your own certificate under Settings → TLS.
+2. Accept the self-signed certificate. It is created on the first start and kept, so
+   a browser asks once per address; install your own certificate under Settings → HTTPS
+   to avoid the warning.
 3. The **setup wizard** asks for a device password, or no-password mode for a trusted
    lab network.
 4. Click the video view to capture keyboard and mouse. Press the toolbar buttons for
@@ -104,7 +105,7 @@ from `/usr/lib/rustkvm/` again.
 | `/userdata/rustkvm/log/rustkvm_app.out` | The app's stdout/stderr: panic messages and restarts by the init script |
 | `/userdata/rustkvm/devmode.enable` | Present while developer mode (SSH) is on |
 | `/userdata/rustkvm/.enablefailsafe` | Create this file to force failsafe mode on the next start |
-| `/tmp/rustkvm/` | TLS certificate and key (not persisted) |
+| `/userdata/rustkvm/tls/` | HTTPS certificate and key |
 
 ## Troubleshooting
 

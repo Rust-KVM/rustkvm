@@ -1,6 +1,5 @@
 use std::net::IpAddr;
 
-use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
@@ -231,19 +230,31 @@ pub fn spawn_state_monitor(period: std::time::Duration) {
     });
 }
 
-pub async fn init_network(fallback_hostname: &str) -> Result<()> {
-    let cfg = crate::config::get_config_manager().get().await;
-    let hostname = cfg
-        .network_config
-        .hostname
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_hostname);
+/// Sets the system hostname from the config and returns it. mDNS and the
+/// HTTPS certificate use the same name.
+pub async fn init_hostname(fallback: &str) -> String {
+    let configured =
+        crate::config::get_config_manager().read(|cfg| cfg.network_config.hostname.clone()).await;
+    let hostname = match configured.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) if is_host_label(name) => name.to_string(),
+        Some(name) => {
+            warn!("configured hostname {name:?} is not a valid name, using {fallback}");
+            fallback.to_string()
+        }
+        None => fallback.to_string(),
+    };
 
-    rustix::system::sethostname(hostname.as_bytes())
-        .with_context(|| format!("sethostname({hostname}) failed"))?;
+    match rustix::system::sethostname(hostname.as_bytes()) {
+        Ok(()) => info!(hostname, "system hostname set"),
+        Err(e) => warn!("sethostname({hostname}) failed: {e}"),
+    }
+    hostname
+}
 
-    info!(hostname, "system hostname set");
-    Ok(())
+/// Whether `name` works as `<name>.local`: one DNS label.
+pub fn is_host_label(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
 }

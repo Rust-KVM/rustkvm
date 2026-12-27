@@ -1,3 +1,4 @@
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
@@ -5,6 +6,7 @@ use salvo::prelude::*;
 use tokio::task::JoinHandle;
 use tracing::info;
 
+use crate::cli::NetworkArgs;
 use crate::config::get_config_manager;
 use crate::state::AppState;
 use crate::tls;
@@ -28,7 +30,7 @@ pub(crate) fn global_app_state() -> Option<Arc<AppState>> {
     GLOBAL_APP_STATE.get().cloned()
 }
 
-pub async fn init() -> Result<JoinHandle<()>> {
+pub async fn init(hostname: &str, network: &NetworkArgs) -> Result<JoinHandle<()>> {
     let app_state = Arc::new(AppState::new());
 
     GLOBAL_APP_STATE
@@ -49,27 +51,21 @@ pub async fn init() -> Result<JoinHandle<()>> {
         .unshift(doc.into_router("/api-doc/openapi.json"))
         .unshift(Scalar::new("/api-doc/openapi.json").into_router("/scalar-ui"));
 
-    let local_ip = rkvm_net::local_ip::local_ip();
-    let rustls_config = tls::init_rustls_config(local_ip).await?;
+    let rustls_config = tls::serve(hostname).await?;
 
-    let config_manager = get_config_manager();
-    let config = config_manager.get().await;
+    let loopback_only = get_config_manager().read(|cfg| cfg.local_loopback_only).await;
+    let bind_address = |mut addr: SocketAddr| {
+        if loopback_only {
+            addr.set_ip(Ipv4Addr::LOCALHOST.into());
+        }
+        addr
+    };
+    let http = bind_address(network.http_addr);
+    let https = bind_address(network.https_addr);
+    info!("Starting web server - HTTP: {http}, HTTPS: {https}, loopback_only: {loopback_only}");
 
-    let http_bind_address = if config.local_loopback_only { "localhost:80" } else { "0.0.0.0:80" };
-
-    let https_bind_address =
-        if config.local_loopback_only { "localhost:443" } else { "0.0.0.0:443" };
-
-    info!(
-        "Starting web server - HTTP: {}, HTTPS: {}, loopback_only: {}",
-        http_bind_address, https_bind_address, config.local_loopback_only
-    );
-
-    let acceptor = TcpListener::new(https_bind_address)
-        .rustls(rustls_config)
-        .join(TcpListener::new(http_bind_address))
-        .bind()
-        .await;
+    let acceptor =
+        TcpListener::new(https).rustls(rustls_config).join(TcpListener::new(http)).bind().await;
 
     let handle = tokio::spawn(async move {
         Server::new(acceptor).serve(app).await;

@@ -60,6 +60,7 @@ pub async fn factory_reset() -> Result<Value> {
     for path in ["/userdata/rustkvm/config.toml", "/userdata/rustkvm/mqtt-config.toml"] {
         let _ = tokio::fs::remove_file(path).await;
     }
+    let _ = tokio::fs::remove_dir_all(crate::tls::CERT_DIR).await;
     Ok(Value::Null)
 }
 

@@ -3261,6 +3261,7 @@ dependencies = [
  "mdns-sd",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3503,6 +3504,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webrtc",
+ "x509-parser 0.16.0",
  "zip",
 ]
 

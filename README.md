@@ -96,8 +96,8 @@ are both Rust and share one protocol crate.
 - **OpenAPI document** at `/api-doc/openapi.json` with a Scalar UI at `/scalar-ui`.
 
 ### Network and security
-- **HTTPS by default** with a self-signed certificate generated at startup (`rustls` +
-  `rcgen`), or a custom certificate.
+- **HTTPS by default** with a self-signed certificate that stays the same across
+  restarts (`rustls` + `rcgen`), or a custom certificate.
 - **Local auth**: password (bcrypt) or no-password mode, a first-run setup wizard, and
   rate-limited login with exponential backoff.
 - **mDNS** (`rustkvm.local`), static IP or DHCP, Tailscale status, and
@@ -170,7 +170,7 @@ rustkvm/
 ├── app/                  # device binary `rustkvm_app` (web server, video, USB, RPC, MCP, MQTT)
 ├── crates/
 │   ├── rkvm-core/        # startup wall-clock sync, shared error types
-│   ├── rkvm-net/         # mDNS, Wake-on-LAN, Tailscale CLI, local-IP discovery
+│   ├── rkvm-net/         # mDNS, Wake-on-LAN, Tailscale CLI, network ports
 │   ├── rkvm-proto/       # protocol types shared with the frontend (HID-RPC, JSON-RPC, keymaps)
 │   └── rkvm-web/         # Leptos 0.8 CSR frontend, built with Trunk (not a workspace member)
 ├── assets/images/        # built-in virtual-media images

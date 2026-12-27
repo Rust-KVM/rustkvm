@@ -5,6 +5,8 @@ use std::rc::Rc;
 use futures::future::join_all;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use rkvm_proto::network::NetworkPort;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use wasm_bindgen::JsCast;
 
@@ -1097,23 +1099,31 @@ fn or_dash(s: String) -> String {
     if s.is_empty() { "—".to_string() } else { s }
 }
 
-/// Rows for the Network section: address, link state, gateway and DNS.
-/// The device can have several interfaces, so when this page was loaded from a
-/// different address than the one reported, say so instead of looking wrong.
-fn describe_network(v: &Value, i: I18n) -> Vec<(&'static str, String)> {
-    let ip = json_str(v, "ip");
-    let online = v.get("online").and_then(Value::as_bool).unwrap_or(false);
-    let mut rows = vec![
-        (i.t("地址", "Address"), or_dash(ip.clone())),
-        (
-            i.t("网络连接", "Connection"),
-            if online { i.t("已连接", "Connected") } else { i.t("未连接", "Disconnected") }
-                .to_string(),
-        ),
-    ];
+fn network_ports(state: &Value) -> Vec<NetworkPort> {
+    state
+        .get("ports")
+        .and_then(|ports| Vec::<NetworkPort>::deserialize(ports).ok())
+        .unwrap_or_default()
+}
+
+/// Rows for the Network section: one per network port, then gateway and DNS.
+fn describe_network(v: &Value, i: I18n) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = network_ports(v)
+        .into_iter()
+        .map(|port| {
+            let state = if !port.link_up {
+                i.t("未插网线", "No cable").to_string()
+            } else if port.ips.is_empty() {
+                i.t("没有地址", "No address").to_string()
+            } else {
+                port.ips.join(", ")
+            };
+            (format!("{} {}", i.t("网口", "Port"), port.name), state)
+        })
+        .collect();
     let gateway = json_str(v, "gateway");
     if !gateway.is_empty() {
-        rows.push((i.t("网关", "Gateway"), gateway));
+        rows.push((i.t("网关", "Gateway").to_string(), gateway));
     }
     let dns: Vec<&str> = v
         .get("dns")
@@ -1121,12 +1131,7 @@ fn describe_network(v: &Value, i: I18n) -> Vec<(&'static str, String)> {
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if !dns.is_empty() {
-        rows.push(("DNS", dns.join(", ")));
-    }
-    let page_host =
-        web_sys::window().and_then(|w| w.location().hostname().ok()).unwrap_or_default();
-    if !ip.is_empty() && !page_host.is_empty() && page_host != ip {
-        rows.push((i.t("当前访问地址", "Opened via"), page_host));
+        rows.push(("DNS".to_string(), dns.join(", ")));
     }
     rows
 }

@@ -11,7 +11,7 @@ with an interactive Scalar UI at `/scalar-ui`.
 
 The web server listens on **443 (HTTPS)** and **80 (HTTP)** on all interfaces, or on
 `localhost` only when *local loopback only* is enabled (`setLocalLoopbackOnly`). HTTPS
-uses a self-signed certificate generated at startup unless a custom one is configured;
+uses a self-signed certificate created on the first start unless a custom one is configured;
 pass `-k` to `curl` or trust the certificate explicitly.
 
 ## Authentication

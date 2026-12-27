@@ -460,7 +460,7 @@ pub fn AdvancedSettings(open: RwSignal<bool>, rpc: Rpc, nav: SettingsNav) -> imp
                         {move || {
                             let msg = tls_msg.get();
                             if msg.is_empty() {
-                                i.t("用 https:// 打开网页。自签名证书会让浏览器先显示一次警告。", "Serve the page over https://. A self-signed certificate makes the browser warn once.").to_string()
+                                i.t("http:// 和 https:// 都能打开网页。用自签名证书时，浏览器会先显示一次警告。", "The page opens over http:// and https://. With a self-signed certificate the browser warns once.").to_string()
                             } else {
                                 msg
                             }
@@ -480,7 +480,6 @@ pub fn AdvancedSettings(open: RwSignal<bool>, rpc: Rpc, nav: SettingsNav) -> imp
                         }
                     }
                 >
-                    <option value="" prop:selected=move || tls_mode.get() == "">{move || i.t("关闭（使用 HTTP）", "Off (plain HTTP)")}</option>
                     <option value="self-signed" prop:selected=move || tls_mode.get() == "self-signed">{move || i.t("自签名证书", "Self-signed")}</option>
                     <option value="custom" prop:selected=move || tls_mode.get() == "custom">{move || i.t("自定义证书", "Custom certificate")}</option>
                 </select>

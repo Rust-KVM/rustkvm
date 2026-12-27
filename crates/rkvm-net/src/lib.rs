@@ -1,6 +1,6 @@
 pub mod error;
-pub mod local_ip;
 pub mod mdns;
+pub mod ports;
 pub mod tailscale;
 pub mod wol;
 

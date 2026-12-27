@@ -82,7 +82,7 @@ What a freshly flashed unit looks like, and what "factory reset" must restore:
 | --- | --- |
 | `/userdata` | the userdata partition, mounted directly by `S00userdata` (no overlayfs, so rewriting the rootfs partition keeps it); first boot copies the factory binary from `/usr/lib/rustkvm/` |
 | `/userdata/rustkvm/config.toml` | absent → setup wizard on first login (device password or no-password mode) |
-| TLS certificate | self-signed, generated at start |
+| TLS certificate | self-signed, created on the first start |
 | SSH (dropbear) | off; enabled only by `/userdata/rustkvm/devmode.enable` |
 | Root password (serial console) | login disabled unless the build sets `RUSTKVM_ROOT_PASSWORD` (a crypt hash, kept out of the repository) |
 | Hostname / mDNS | `rustkvm.local` |
