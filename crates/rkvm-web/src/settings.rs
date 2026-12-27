@@ -55,9 +55,6 @@ pub fn Settings(
     let upload_state = RwSignal::new(String::new());
 
     let network = RwSignal::new(Value::Null);
-    let update_state = RwSignal::new(String::new());
-    // Only offered after Check reports an update.
-    let update_available = RwSignal::new(false);
     let confirm_pw = RwSignal::new(String::new());
     let usb = RwSignal::new(UsbDevices::default());
     let edid = RwSignal::new(String::new());
@@ -71,7 +68,6 @@ pub fn Settings(
     let net_dns = RwSignal::new(String::new());
     let net_msg = RwSignal::new(String::new());
 
-    let auto_update = RwSignal::new(false);
     let jiggler = RwSignal::new(false);
     let usb_emul = RwSignal::new(false);
     let log_level = RwSignal::new("INFO".to_string());
@@ -154,11 +150,6 @@ pub fn Settings(
                                 })
                                 .unwrap_or_default(),
                         );
-                    }
-                }),
-                Box::pin(async move {
-                    if let Ok(v) = client.call("getAutoUpdateState", Value::Null).await {
-                        auto_update.set(v.as_bool().unwrap_or(false));
                     }
                 }),
                 Box::pin(async move {
@@ -266,42 +257,6 @@ pub fn Settings(
             let _ = client.call("renewDHCPLease", Value::Null).await;
             if let Ok(v) = client.call("getNetworkState", Value::Null).await {
                 network.set(v);
-            }
-        });
-    };
-
-    let check_update = move |_| {
-        let Some(client) = rpc.get_value() else { return };
-        update_state.set(tr("正在检查…", "Checking…").to_string());
-        spawn_local(async move {
-            match client.call_with("getUpdateStatus", Value::Null, 10_000, 4).await {
-                Ok(v) => {
-                    let app = v.get("appUpdateAvailable").and_then(Value::as_bool).unwrap_or(false);
-                    let sys =
-                        v.get("systemUpdateAvailable").and_then(Value::as_bool).unwrap_or(false);
-                    update_available.set(app || sys);
-                    update_state.set(if app || sys {
-                        tr("有可用更新", "An update is available").to_string()
-                    } else {
-                        tr("已是最新版本", "Up to date").to_string()
-                    });
-                }
-                Err(e) => update_state.set(format!("{}{e}", tr("检查失败：", "Check failed: "))),
-            }
-        });
-    };
-    let apply_update = move |_| {
-        if !update_available.get_untracked() {
-            return;
-        }
-        let Some(client) = rpc.get_value() else { return };
-        update_state.set(
-            tr("正在更新…完成后设备会自动重启", "Updating… the device restarts when it is done")
-                .to_string(),
-        );
-        spawn_local(async move {
-            if let Err(e) = client.call("tryUpdate", Value::Null).await {
-                update_state.set(format!("{}{e}", tr("更新失败：", "Update failed: ")));
             }
         });
     };
@@ -761,21 +716,10 @@ pub fn Settings(
 
                 <section class:off=nav.off("firmware")>
                     <h3>{move || i.t("固件更新", "Firmware update")}</h3>
-                    <div class="actions">
-                        <button on:click=check_update>{move || i.t("检查更新", "Check for updates")}</button>
-                        <Show when=move || update_available.get()>
-                            <button class="primary" on:click=apply_update>{move || i.t("立即更新", "Update now")}</button>
-                        </Show>
-                        <span class="status">{move || update_state.get()}</span>
-                    </div>
-                    <label class="toggle">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || auto_update.get()
-                            on:change=move |ev| send_toggle(rpc, "setAutoUpdateState", auto_update, &ev)
-                        />
-                        {move || i.t("自动安装更新", "Install updates automatically")}
-                    </label>
+                    <div class="hint">{move || i.t("设备还不能自动更新。在发布页对比上面的版本号，有新版时下载镜像重新刷写。", "The device cannot update itself yet. Compare the version above with the releases page and flash the new image if there is one.")}</div>
+                    <a class="link" href=RELEASES_URL target="_blank" rel="noopener noreferrer">
+                        {move || i.t("打开发布页", "Open the releases page")}
+                    </a>
                 </section>
 
                 <section class:off=nav.off("usb")>
@@ -1051,6 +995,9 @@ pub fn Settings(
         </Show>
     }
 }
+
+/// Where new firmware images are published.
+const RELEASES_URL: &str = "https://github.com/Rust-KVM/rustkvm/releases";
 
 fn send_toggle(rpc: Rpc, method: &'static str, sig: RwSignal<bool>, ev: &web_sys::Event) {
     let on = event_target_checked(ev);

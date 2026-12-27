@@ -74,8 +74,14 @@ pub fn get_edid() -> Result<String> {
     Ok(hex::encode(&edid_bytes))
 }
 
-pub fn set_edid(params: serde_json::Value) -> Result<Value> {
-    let edid_str = params.get("edid").and_then(|v| v.as_str()).unwrap_or("");
+#[derive(Deserialize)]
+pub struct EdidParams {
+    /// Hex; empty restores the default.
+    pub edid: String,
+}
+
+pub fn set_edid(params: EdidParams) -> Result<Value> {
+    let edid_str = params.edid.as_str();
 
     let edid_hex = if edid_str.is_empty() {
         info!("Restoring EDID to default");
@@ -310,18 +316,10 @@ pub struct VirtualMediaUrlInfo {
     pub size: i64,
 }
 
-pub fn check_mount_url(params: CheckMountUrlParams) -> Result<VirtualMediaUrlInfo> {
-    let r = storage_mod::check_mount_url(&params.url)?;
+pub async fn check_mount_url(params: CheckMountUrlParams) -> Result<VirtualMediaUrlInfo> {
+    let r =
+        tokio::task::spawn_blocking(move || storage_mod::check_mount_url(&params.url)).await??;
     Ok(VirtualMediaUrlInfo { usable: r.usable, reason: r.reason, size: r.size })
-}
-
-#[derive(Deserialize)]
-pub struct RpcMountBuiltInImageParams {
-    pub filename: String,
-}
-
-pub async fn rpc_mount_built_in_image(params: RpcMountBuiltInImageParams) -> Result<Value> {
-    mount_built_in_image(MountBuiltInImageParams { filename: params.filename }).await
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -329,18 +327,13 @@ pub struct AudioConfig {
     pub enabled: bool,
 }
 
-#[derive(Deserialize)]
-pub struct SetAudioConfigParams {
-    pub params: AudioConfig,
-}
-
 pub async fn get_audio_config() -> Result<AudioConfig> {
     let cfg = crate::config::get_config_manager().get().await;
     Ok(AudioConfig { enabled: cfg.audio_enabled })
 }
 
-pub async fn set_audio_config(params: SetAudioConfigParams) -> Result<AudioConfig> {
-    let enabled = params.params.enabled;
+pub async fn set_audio_config(params: AudioConfig) -> Result<AudioConfig> {
+    let enabled = params.enabled;
     crate::config::get_config_manager()
         .update(|cfg| {
             cfg.audio_enabled = enabled;

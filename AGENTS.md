@@ -95,8 +95,11 @@ lib.rs                   # module roots (see below)
 │                        # api_token.rs: agent bearer token (create/revoke/getApiTokenState RPCs; only the sha256 is stored)
 ├── failsafe.rs          # Boot crash-log / env-var / .enablefailsafe trigger + RPC + broadcast event
 ├── api/                 # JSON-RPC 2.0
-│   ├── registry.rs      # RpcRegistry; transport-agnostic `JsonRpcProcessor::dispatch`; per-call counter + latency histogram
+│   ├── registry.rs      # RpcRegistry: `register_typed` / `register_no_params` and their `register_async_*` variants share one parameter
+│   │                    # parser; transport-agnostic `JsonRpcProcessor::dispatch`; per-call counter + latency histogram
 │   ├── registry_builder.rs
+│   ├── call_queue.rs    # CallQueue: one per data channel; input calls in their own ordered queue, waiting calls (OCR, network) in
+│   │                    # parallel, the rest in arrival order
 │   ├── handlers/{hid,media,network,system,usb}.rs
 │   ├── events.rs        # broadcast events: usbState, keyboardLedState, failsafeMode, willReboot, networkState (videoInputState comes from video.rs)
 │   └── types.rs
@@ -107,7 +110,6 @@ lib.rs                   # module roots (see below)
 │   ├── device.rs        # device endpoints (robots.txt, info, cloud state, JPEG screenshot, `POST /device/rpc` JSON-RPC over HTTP, `GET /device/health`)
 │   ├── storage.rs       # virtual-media upload / list
 │   ├── webrtc_handlers.rs # offer/answer + signaling glue
-│   ├── pprof.rs         # `/debug/pprof` (dev only)
 │   └── types.rs
 ├── webrtc.rs            # PeerConnection factory, ICE, data channels (incl. cdcacm route)
 ├── video.rs             # GStreamer + MPP pipeline; zero-copy `bytes::Bytes::from_owner(MappedBuffer)`
@@ -128,7 +130,7 @@ lib.rs                   # module roots (see below)
 ├── middleware.rs        # Auth hoop (noPassword/password/cookie), dev mode
 ├── state.rs             # AppState: sessions, the one current session (takeover), per-connection signaling channels
 ├── session.rs           # WebRTC session lifecycle (signaling lives in web/webrtc_handlers.rs and cloud/websocket.rs)
-├── data_channel.rs      # WebRTC routes: rpc, disk, terminal, serial, hidrpc(+variants), upload_*, cdcacm
+├── data_channel.rs      # WebRTC routes: rpc, disk, terminal, hidrpc(+variants), upload_*, cdcacm
 ├── tls.rs               # Self-signed certs via rcgen
 ├── terminal.rs          # web terminal: /bin/sh on a PTY (`AsyncFd`), one ordered output task per data channel, shell reaped on close
 ├── pipeline.rs          # Video/audio pipeline (zero-copy)
@@ -230,6 +232,8 @@ main.rs                  # WASM entry: panic hook + tracing-wasm + mount Leptos 
 └── util.rs
 ```
 
+`crates/rkvm-web/demo/` is a second Trunk page: the same frontend plus `device.js`, a simulated device inside the browser page (`trunk serve` there, no board needed). It builds into `demo/dist` and never ships in the device binary. When the UI calls a new RPC method, add a reply to `rpc` in `device.js`.
+
 Styles live in `crates/rkvm-web/style/` (`tokens.css` → `base.css` → `components.css` → `shell.css` → `panels.css`, linked from `index.html` with `data-trunk rel="css"`). The design rules (tokens, layout, components, copy) are in [`docs/design-system.md`](docs/design-system.md); follow it for any UI change.
 
 ## Frontend
@@ -325,7 +329,7 @@ ssh root@<device_ip>
 
 1. **Cross-compile only** — MUST use `-Z build-std=std,panic_abort --target aarch64-unknown-linux-gnu`. The `panic_abort` std variant is required because the release profile sets `panic = "abort"`.
 2. **No C toolchain dependency** — EDID ioctls are pure-Rust via `rustix::ioctl` (`hardware/edid.rs`). Do not reintroduce a build script without a genuinely irreducible C dep.
-3. **Config path** — `/userdata/rustkvm/config.toml`. Legacy `config.json` is auto-migrated. Default `local_auth_mode = ""` (empty → frontend setup wizard). Persisted RPC settings: `auto_update_enabled`, `include_pre_release`, `network_config.ipv4_mode` (old `ai_*` / `display_*` keys are dropped on load). Persisted file: `serialCommandHistory.json`.
+3. **Config path** — `/userdata/rustkvm/config.toml`. Legacy `config.json` is auto-migrated. Default `local_auth_mode = ""` (empty → frontend setup wizard). Persisted RPC settings: `auto_update_enabled`, `include_pre_release`, `network_config.ipv4_mode` (old `ai_*` / `display_*` keys are dropped on load).
 4. **Auth middleware** — Salvo hoops auto-call `ctrl.call_next()` on return. Do NOT add it manually.
 5. **Error bodies** — Salvo `StatusError` renders empty on 4xx/5xx. Frontend checks status codes, not body.
 6. **TLS certs** at `/tmp/rustkvm/` — not persisted across reboots.

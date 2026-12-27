@@ -288,114 +288,16 @@ pub async fn set_dev_mode_state_handler(params: DevModeParams) -> Result<Value> 
     Ok(Value::Null)
 }
 
-#[derive(Deserialize)]
-pub struct SerialSettings {
-    pub baud_rate: String,
-    pub data_bits: String,
-    pub stop_bits: String,
-    pub parity: String,
-}
-
-#[derive(Serialize)]
-pub struct SerialSettingsResponse {
-    pub baud_rate: String,
-    pub data_bits: String,
-    pub stop_bits: String,
-    pub parity: String,
-}
-
-pub fn set_serial_settings(settings: SerialSettings) -> Result<Value> {
-    let _baud_rate: u32 = settings
-        .baud_rate
-        .parse()
-        .map_err(|_| anyhow!("Invalid baud rate: {}", settings.baud_rate))?;
-
-    let data_bits: u8 = settings
-        .data_bits
-        .parse()
-        .map_err(|_| anyhow!("Invalid data bits: {}", settings.data_bits))?;
-    if !(5..=8).contains(&data_bits) {
-        return Err(anyhow!("Data bits must be between 5 and 8"));
-    }
-
-    match settings.stop_bits.as_str() {
-        "1" | "1.5" | "2" => {}
-        _ => return Err(anyhow!("Invalid stop bits: {}", settings.stop_bits)),
-    }
-
-    match settings.parity.as_str() {
-        "none" | "odd" | "even" | "mark" | "space" => {}
-        _ => return Err(anyhow!("Invalid parity: {}", settings.parity)),
-    }
-
-    info!("Serial settings updated successfully");
-    Ok(Value::Null)
-}
-
-pub fn get_serial_settings() -> Result<SerialSettingsResponse> {
-    Ok(SerialSettingsResponse {
-        baud_rate: "115200".to_string(),
-        data_bits: "8".to_string(),
-        stop_bits: "1".to_string(),
-        parity: "none".to_string(),
-    })
-}
-
-#[derive(Deserialize)]
-pub struct CustomCommandParams {
-    pub command: String,
-}
-
-pub fn send_custom_command(params: CustomCommandParams) -> Result<Value> {
-    debug!("Custom serial command: {}", params.command);
-    Ok(Value::Null)
-}
-
-const SERIAL_COMMAND_HISTORY_PATH: &str = "/userdata/rustkvm/serialCommandHistory.json";
-
-pub async fn get_serial_command_history() -> Result<Vec<String>> {
-    match tokio::fs::read_to_string(SERIAL_COMMAND_HISTORY_PATH).await {
-        Ok(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => {
-            warn!("Failed to read serial command history: {e}");
-            Ok(Vec::new())
-        }
-    }
-}
-
-#[derive(Deserialize)]
-pub struct CommandHistoryParams {
-    #[serde(rename = "commandHistory")]
-    pub command_history: Vec<String>,
-}
-
-pub async fn set_serial_command_history(params: CommandHistoryParams) -> Result<Value> {
-    if let Some(parent) = std::path::Path::new(SERIAL_COMMAND_HISTORY_PATH).parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| anyhow!("failed to create history dir: {e}"))?;
-    }
-    let bytes = serde_json::to_vec_pretty(&params.command_history)
-        .map_err(|e| anyhow!("failed to encode history: {e}"))?;
-    tokio::fs::write(SERIAL_COMMAND_HISTORY_PATH, bytes)
-        .await
-        .map_err(|e| anyhow!("failed to write history: {e}"))?;
-    debug!("Serial command history saved: {} entries", params.command_history.len());
-    Ok(Value::Null)
-}
-
-pub async fn delete_serial_command_history() -> Result<Value> {
-    let empty: Vec<String> = Vec::new();
-    let bytes = serde_json::to_vec_pretty(&empty).unwrap_or_else(|_| b"[]".to_vec());
-    if let Some(parent) = std::path::Path::new(SERIAL_COMMAND_HISTORY_PATH).parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    tokio::fs::write(SERIAL_COMMAND_HISTORY_PATH, bytes)
-        .await
-        .map_err(|e| anyhow!("failed to clear history: {e}"))?;
-    debug!("Serial command history deleted");
-    Ok(Value::Null)
+/// Takes the TLS state itself or `{"state": {...}}`.
+pub async fn set_tls_state(params: Value) -> Result<()> {
+    let state: crate::tls::TlsState =
+        serde_json::from_value(params.get("state").cloned().unwrap_or(params))?;
+    crate::tls::apply_tls_state(
+        &state.mode,
+        state.certificate.as_deref(),
+        state.private_key.as_deref(),
+    )
+    .await
 }
 
 #[derive(Serialize)]
@@ -475,15 +377,7 @@ pub struct UpdateComponentsResponse {
     pub components: Vec<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
-pub struct CheckUpdateParams {
-    pub include_pre_release: Option<bool>,
-    pub params: Option<serde_json::Value>,
-}
-
-pub async fn check_update_components(
-    _params: CheckUpdateParams,
-) -> Result<UpdateComponentsResponse> {
+pub async fn check_update_components() -> Result<UpdateComponentsResponse> {
     Ok(UpdateComponentsResponse { has_update: false, components: vec![] })
 }
 
@@ -492,14 +386,7 @@ pub async fn try_update() -> Result<Value> {
     Ok(Value::Null)
 }
 
-#[derive(Deserialize)]
-pub struct TryUpdateComponentsParams {
-    pub params: Option<serde_json::Value>,
-    pub include_pre_release: Option<bool>,
-    pub reset_config: Option<bool>,
-}
-
-pub async fn try_update_components(_params: TryUpdateComponentsParams) -> Result<Value> {
+pub async fn try_update_components() -> Result<Value> {
     info!("Component update triggered via RPC");
     Ok(Value::Null)
 }

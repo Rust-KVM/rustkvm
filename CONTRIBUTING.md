@@ -21,6 +21,18 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 | Frontend (`crates/rkvm-web`) | Stable Rust, the `wasm32-unknown-unknown` target and [Trunk](https://trunkrs.dev) |
 | Anything you want to run on a device | The RK3588 cross toolchain and the self-built `stage2` Rust toolchain, see the [README](README.md#3-device-build-aarch64--rk3588) |
 
+**No board? Start with the web UI.** `crates/rkvm-web/demo` runs the real frontend
+against a simulated device in your browser, with nothing else to install:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+cd crates/rkvm-web/demo && trunk serve   # http://localhost:9000
+```
+
+See its [README](crates/rkvm-web/demo/README.md) for the setup, sign-in and no-signal
+screens. UI changes follow [`docs/design-system.md`](docs/design-system.md).
+
 The backend embeds `crates/rkvm-web/dist/` at compile time. For backend-only work a stub
 is enough:
 

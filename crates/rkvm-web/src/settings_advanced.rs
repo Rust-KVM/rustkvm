@@ -34,7 +34,6 @@ pub fn AdvancedSettings(open: RwSignal<bool>, rpc: Rpc, nav: SettingsNav) -> imp
     let active_ext = RwSignal::new(String::new());
     let ext_msg = RwSignal::new(String::new());
     let dev_mode = RwSignal::new(false);
-    let dev_channel = RwSignal::new(false);
     let tls_mode = RwSignal::new(String::new());
     let tls_cert = RwSignal::new(String::new());
     let tls_key = RwSignal::new(String::new());
@@ -102,9 +101,6 @@ pub fn AdvancedSettings(open: RwSignal<bool>, rpc: Rpc, nav: SettingsNav) -> imp
             }
             if let Ok(v) = c.call("getDevModeState", Value::Null).await {
                 dev_mode.set(v.get("enabled").and_then(Value::as_bool).unwrap_or(false));
-            }
-            if let Ok(v) = c.call("getDevChannelState", Value::Null).await {
-                dev_channel.set(v.as_bool().unwrap_or(false));
             }
             if let Ok(v) = c.call("getTLSState", Value::Null).await {
                 tls_mode.set(v.get("mode").and_then(Value::as_str).unwrap_or_default().to_string());
@@ -187,13 +183,6 @@ pub fn AdvancedSettings(open: RwSignal<bool>, rpc: Rpc, nav: SettingsNav) -> imp
         let on = event_target_checked(&ev);
         dev_mode.set(on);
         fire_revert(rpc, "setDevModeState", json!({ "enabled": on }), move || dev_mode.set(!on));
-    };
-    let toggle_devchan = move |ev: web_sys::Event| {
-        let on = event_target_checked(&ev);
-        dev_channel.set(on);
-        fire_revert(rpc, "setDevChannelState", json!({ "enabled": on }), move || {
-            dev_channel.set(!on)
-        });
     };
     let save_tls = move |_| {
         let mode = tls_mode.get();
@@ -433,20 +422,6 @@ pub fn AdvancedSettings(open: RwSignal<bool>, rpc: Rpc, nav: SettingsNav) -> imp
                         aria-label=move || i.t("开发者模式", "Developer mode")
                         prop:checked=move || dev_mode.get()
                         on:change=toggle_dev
-                    />
-                </label>
-            </div>
-            <div class="set-row">
-                <div>
-                    <h3>{move || i.t("接收预发布更新", "Pre-release updates")}</h3>
-                    <div class="hint">{move || i.t("检查更新时也包括测试版。", "Check for updates includes test builds.")}</div>
-                </div>
-                <label class="toggle">
-                    <input
-                        type="checkbox"
-                        aria-label=move || i.t("接收预发布更新", "Pre-release updates")
-                        prop:checked=move || dev_channel.get()
-                        on:change=toggle_devchan
                     />
                 </label>
             </div>

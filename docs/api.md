@@ -75,14 +75,9 @@ curl -k https://rustkvm.local/device/rpc -b "authToken=<cookie>" \
 | `POST` | `/cloud/register` | Register the device with a cloud relay |
 | `GET` | `/cloud/state` | Cloud relay state |
 
-### Developer mode only
-
-`/developer/pprof/*` serves Go-pprof-compatible profiling endpoints (`profile`, `heap`,
-`allocs`, `trace`, …) once developer mode is enabled.
-
 ## JSON-RPC 2.0
 
-The registry holds 130+ methods. The authoritative list is
+The registry holds 120+ methods. The authoritative list is
 [`app/tests/rpc_methods.txt`](../app/tests/rpc_methods.txt); the `list_rpc_methods` MCP
 tool returns it from a running device.
 
@@ -176,7 +171,6 @@ answer and trickled ICE candidates) and uses these data channels:
 | `hidrpc` | Binary HID-RPC, reliable |
 | `hidrpc-unreliable-ordered`, `hidrpc-unreliable-nonordered` | Binary HID-RPC for latency-sensitive pointer traffic |
 | `terminal` | Device shell |
-| `serial` | Serial console |
 | `cdcacm` | USB CDC-ACM serial |
 | `upload_*` | Virtual-media upload streams |
 

@@ -3,9 +3,9 @@ use salvo::http::header::{CACHE_CONTROL, HeaderValue};
 use salvo::prelude::*;
 use salvo::serve_static::{StaticDir, static_embed};
 
-use super::{auth, device, pprof, storage, webrtc_handlers};
+use super::{auth, device, storage, webrtc_handlers};
 use crate::assets::ClientAssets;
-use crate::middleware::{auth_middleware, developer_auth_middleware, public_middleware};
+use crate::middleware::{auth_middleware, public_middleware};
 
 const CACHE_IMMUTABLE_MAX_AGE: u32 = 365 * 24 * 60 * 60;
 const CACHE_SHORT_MAX_AGE: u32 = 5 * 60;
@@ -44,27 +44,6 @@ pub(super) async fn init_protected_routes() -> Result<Router> {
         .push(Router::with_path("/storage/upload").post(storage::handle_storage_upload))
         .push(Router::with_path("/device/send-wol/{mac_addr}").post(storage::handle_send_wol))
         .push(Router::with_path("/diagnostics").get(storage::handle_diagnostics_download));
-    Ok(router)
-}
-
-pub(super) async fn init_developer_routes() -> Result<Router> {
-    let router = Router::new()
-        .hoop(developer_auth_middleware)
-        .push(Router::with_path("/developer/pprof").get(pprof::handle_pprof_index))
-        .push(Router::with_path("/developer/pprof/cmdline").get(pprof::handle_pprof_cmdline))
-        .push(Router::with_path("/developer/pprof/profile").get(pprof::handle_pprof_profile))
-        .push(Router::with_path("/developer/pprof/symbol").get(pprof::handle_pprof_symbol))
-        .push(Router::with_path("/developer/pprof/symbol").post(pprof::handle_pprof_create_symbol))
-        .push(Router::with_path("/developer/pprof/trace").get(pprof::handle_pprof_trace))
-        .push(Router::with_path("/developer/pprof/allocs").get(pprof::handle_pprof_allocs))
-        .push(Router::with_path("/developer/pprof/block").get(pprof::handle_pprof_block))
-        .push(Router::with_path("/developer/pprof/goroutine").get(pprof::handle_pprof_goroutine))
-        .push(Router::with_path("/developer/pprof/heap").get(pprof::handle_pprof_heap))
-        .push(Router::with_path("/developer/pprof/mutex").get(pprof::handle_pprof_mutex))
-        .push(
-            Router::with_path("/developer/pprof/threadcreate")
-                .get(pprof::handle_pprof_threadcreate),
-        );
     Ok(router)
 }
 

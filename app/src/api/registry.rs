@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::ready;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -7,117 +8,28 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tracing::{Instrument, debug, error, warn};
-use webrtc::data_channel::data_channel_message::DataChannelMessage;
 
 use super::types::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
-use crate::session::Session;
 
-pub trait RpcHandler: Send + Sync {
-    fn call_async(&self, params: Option<Value>) -> BoxFuture<'_, Result<Value>>;
-}
+type RpcHandler =
+    Box<dyn Fn(Option<Value>) -> BoxFuture<'static, Result<Value>> + Send + Sync + 'static>;
 
-pub struct TypedHandler<P, R, F> {
-    func: F,
-    _phantom: std::marker::PhantomData<(P, R)>,
-}
-
-impl<P, R, F> TypedHandler<P, R, F>
-where
-    P: DeserializeOwned + Send + Sync + 'static,
-    R: Serialize + Send + Sync + 'static,
-    F: Fn(P) -> Result<R> + Send + Sync,
-{
-    pub fn new(func: F) -> Self {
-        Self { func, _phantom: std::marker::PhantomData }
-    }
-}
-
-impl<P, R, F> RpcHandler for TypedHandler<P, R, F>
-where
-    P: DeserializeOwned + Send + Sync + 'static,
-    R: Serialize + Send + Sync + 'static,
-    F: Fn(P) -> Result<R> + Send + Sync,
-{
-    fn call_async(&self, params: Option<Value>) -> BoxFuture<'_, Result<Value>> {
-        Box::pin(async move {
-            let params = convert_parameters::<P>(
-                params.unwrap_or_else(|| Value::Object(Default::default())),
-            )
-            .map_err(|e| anyhow!("Parameter conversion failed: {}", e))?;
-            let result = (self.func)(params)?;
-            serde_json::to_value(result).map_err(|e| anyhow!("Serialization failed: {}", e))
-        })
-    }
-}
-
-pub struct NoParamsHandler<R, F> {
-    func: F,
-    _phantom: std::marker::PhantomData<R>,
-}
-
-impl<R, F> NoParamsHandler<R, F>
-where
-    R: Serialize + Send + Sync + 'static,
-    F: Fn() -> Result<R> + Send + Sync,
-{
-    pub fn new(func: F) -> Self {
-        Self { func, _phantom: std::marker::PhantomData }
-    }
-}
-
-impl<R, F> RpcHandler for NoParamsHandler<R, F>
-where
-    R: Serialize + Send + Sync + 'static,
-    F: Fn() -> Result<R> + Send + Sync,
-{
-    fn call_async(&self, _params: Option<Value>) -> BoxFuture<'_, Result<Value>> {
-        Box::pin(async move {
-            let result = (self.func)()?;
-            serde_json::to_value(result).map_err(|e| anyhow!("Serialization failed: {}", e))
-        })
-    }
-}
-
-pub struct AsyncHandler<F> {
-    func: F,
-}
-
-impl<F> AsyncHandler<F>
-where
-    F: Fn(Option<Value>) -> BoxFuture<'static, Result<Value>> + Send + Sync + 'static,
-{
-    pub fn new(func: F) -> Self {
-        Self { func }
-    }
-}
-
-impl<F> RpcHandler for AsyncHandler<F>
-where
-    F: Fn(Option<Value>) -> BoxFuture<'static, Result<Value>> + Send + Sync + 'static,
-{
-    fn call_async(&self, params: Option<Value>) -> BoxFuture<'_, Result<Value>> {
-        Box::pin(async move { (self.func)(params).await })
-    }
-}
-
-fn convert_parameters<P: DeserializeOwned>(params: Value) -> Result<P> {
-    let params_to_use = if let Value::Object(mut map) = params {
-        if map.len() == 1 {
-            if let Some(inner) = map.remove("params") { inner } else { Value::Object(map) }
-        } else {
-            Value::Object(map)
+/// Reads the parameters of a typed method. Missing or null parameters read as
+/// `{}`, and `{"params": {...}}` as its content. When that fails it is retried
+/// with whole floats and numeric strings turned into integers.
+fn parse_params<P: DeserializeOwned>(params: Option<Value>) -> Result<P> {
+    let params = match params {
+        Some(Value::Object(mut map)) if map.len() == 1 => {
+            map.remove("params").unwrap_or(Value::Object(map))
         }
-    } else {
-        params
+        params => params.unwrap_or_default(),
     };
+    let params = if params.is_null() { Value::Object(Default::default()) } else { params };
 
-    match serde_json::from_value::<P>(params_to_use.clone()) {
-        Ok(result) => Ok(result),
-        Err(primary_error) => match enhanced_parameter_conversion::<P>(&params_to_use) {
-            Ok(result) => Ok(result),
-            Err(_) => Err(anyhow!("Parameter conversion failed: {}", primary_error)),
-        },
-    }
+    P::deserialize(&params).or_else(|primary_error| {
+        enhanced_parameter_conversion(&params)
+            .map_err(|_| anyhow!("Parameter conversion failed: {primary_error}"))
+    })
 }
 
 fn enhanced_parameter_conversion<P: DeserializeOwned>(params: &Value) -> Result<P> {
@@ -253,7 +165,7 @@ fn convert_scalar_value(value: &Value) -> Result<Value> {
 }
 
 pub struct RpcRegistry {
-    handlers: HashMap<String, Arc<dyn RpcHandler>>,
+    handlers: HashMap<String, RpcHandler>,
 }
 
 impl RpcRegistry {
@@ -261,32 +173,53 @@ impl RpcRegistry {
         Self { handlers: HashMap::new() }
     }
 
-    pub fn register<H>(&mut self, method: &str, handler: H)
-    where
-        H: RpcHandler + 'static,
-    {
-        self.handlers.insert(method.to_string(), Arc::new(handler));
-    }
-
     pub fn register_typed<P, R, F>(&mut self, method: &str, func: F)
     where
-        P: DeserializeOwned + Send + Sync + 'static,
-        R: Serialize + Send + Sync + 'static,
+        P: DeserializeOwned,
+        R: Serialize + Send + 'static,
         F: Fn(P) -> Result<R> + Send + Sync + 'static,
     {
-        self.register(method, TypedHandler::new(func));
+        self.register_async_typed(method, move |params| ready(func(params)));
     }
 
     pub fn register_no_params<R, F>(&mut self, method: &str, func: F)
     where
-        R: Serialize + Send + Sync + 'static,
+        R: Serialize + Send + 'static,
         F: Fn() -> Result<R> + Send + Sync + 'static,
     {
-        self.register(method, NoParamsHandler::new(func));
+        self.register_async_no_params(method, move || ready(func()));
     }
 
-    pub fn get_handler(&self, method: &str) -> Option<&Arc<dyn RpcHandler>> {
-        self.handlers.get(method)
+    pub fn register_async_typed<P, R, F, Fut>(&mut self, method: &str, func: F)
+    where
+        P: DeserializeOwned,
+        R: Serialize,
+        F: Fn(P) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+    {
+        self.register_async(method, move |params| {
+            let call = parse_params(params).map(&func);
+            Box::pin(async move { to_result(call?.await?) })
+        });
+    }
+
+    pub fn register_async_no_params<R, F, Fut>(&mut self, method: &str, func: F)
+    where
+        R: Serialize,
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+    {
+        self.register_async(method, move |_params| {
+            let call = func();
+            Box::pin(async move { to_result(call.await?) })
+        });
+    }
+
+    pub fn register_async<F>(&mut self, method: &str, func: F)
+    where
+        F: Fn(Option<Value>) -> BoxFuture<'static, Result<Value>> + Send + Sync + 'static,
+    {
+        self.handlers.insert(method.to_string(), Box::new(func));
     }
 
     pub fn method_names(&self) -> Vec<&str> {
@@ -297,17 +230,10 @@ impl RpcRegistry {
 
     pub async fn call(&self, method: &str, params: Option<Value>) -> Result<Value> {
         let handler =
-            self.get_handler(method).ok_or_else(|| anyhow!("Method not found: {method}"))?;
+            self.handlers.get(method).ok_or_else(|| anyhow!("Method not found: {method}"))?;
         crate::observability::metrics::RPC_CALLS_TOTAL.with_label_values(&[method]).inc();
         let _rpc_timer = crate::observability::metrics::RPC_LATENCY_SECONDS.start_timer();
-        handler.call_async(params).instrument(tracing::info_span!("rpc", %method)).await
-    }
-
-    pub fn register_async<F>(&mut self, method: &str, func: F)
-    where
-        F: Fn(Option<Value>) -> BoxFuture<'static, Result<Value>> + Send + Sync + 'static,
-    {
-        self.register(method, AsyncHandler::new(func));
+        async { handler(params).await }.instrument(tracing::info_span!("rpc", %method)).await
     }
 }
 
@@ -317,6 +243,11 @@ impl Default for RpcRegistry {
     }
 }
 
+fn to_result<R: Serialize>(result: R) -> Result<Value> {
+    serde_json::to_value(result).map_err(|e| anyhow!("Serialization failed: {e}"))
+}
+
+#[derive(Clone)]
 pub struct JsonRpcProcessor {
     registry: Arc<RpcRegistry>,
 }
@@ -326,30 +257,30 @@ impl JsonRpcProcessor {
         Self { registry }
     }
 
-    pub async fn handle_message(&self, message: DataChannelMessage, session: &Session) {
-        let response = self.dispatch(&message.data).await;
-        if let Err(e) = self.send_response(&response, session).await {
-            error!("Failed to send RPC response: {}", e);
+    pub async fn dispatch(&self, data: &[u8]) -> JsonRpcResponse {
+        match Self::parse(data) {
+            Ok(request) => self.run(request).await,
+            Err(response) => *response,
         }
     }
 
-    pub async fn dispatch(&self, data: &[u8]) -> JsonRpcResponse {
-        let request: JsonRpcRequest = match serde_json::from_slice(data) {
-            Ok(req) => req,
-            Err(e) => {
-                warn!("Failed to parse JSON-RPC request: {}", e);
-                return JsonRpcResponse {
-                    jsonrpc: "2.0".to_string(),
-                    result: None,
-                    error: Some(JsonRpcError::parse_error()),
-                    id: None,
-                };
-            }
-        };
+    /// Fails with the response to send back.
+    pub fn parse(data: &[u8]) -> Result<JsonRpcRequest, Box<JsonRpcResponse>> {
+        serde_json::from_slice(data).map_err(|e| {
+            warn!("Failed to parse JSON-RPC request: {}", e);
+            Box::new(JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                result: None,
+                error: Some(JsonRpcError::parse_error()),
+                id: None,
+            })
+        })
+    }
 
+    pub async fn run(&self, request: JsonRpcRequest) -> JsonRpcResponse {
         debug!("Received RPC request: method={}, id={:?}", request.method, request.id);
 
-        let Some(handler) = self.registry.get_handler(&request.method) else {
+        let Some(handler) = self.registry.handlers.get(&request.method) else {
             warn!("Method not found: {}", request.method);
             return JsonRpcResponse {
                 jsonrpc: "2.0".to_string(),
@@ -364,7 +295,7 @@ impl JsonRpcProcessor {
         crate::observability::metrics::RPC_CALLS_TOTAL.with_label_values(&[&request.method]).inc();
         let _rpc_timer = crate::observability::metrics::RPC_LATENCY_SECONDS.start_timer();
         let span = tracing::info_span!("rpc", method = %request.method, id = ?request.id);
-        match handler.call_async(request.params).instrument(span).await {
+        match async { handler(request.params).await }.instrument(span).await {
             Ok(result) => JsonRpcResponse {
                 jsonrpc: "2.0".to_string(),
                 result: Some(result),
@@ -372,29 +303,14 @@ impl JsonRpcProcessor {
                 id: request.id,
             },
             Err(e) => {
-                error!("RPC handler error: {}", e);
+                error!("RPC handler error: {e:#}");
                 JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     result: None,
-                    error: Some(JsonRpcError::internal_error(Some(e.to_string()))),
+                    error: Some(JsonRpcError::internal_error(Some(format!("{e:#}")))),
                     id: request.id,
                 }
             }
         }
-    }
-
-    async fn send_response(&self, response: &JsonRpcResponse, session: &Session) -> Result<()> {
-        let response_json = serde_json::to_string(response)?;
-        debug!("Sending JSON-RPC response: {}", response_json);
-
-        if let Some(rpc_channel) = &session.rpc_channel {
-            if let Err(e) = rpc_channel.send_text(response_json).await {
-                return Err(anyhow!("Failed to send RPC response: {}", e));
-            }
-        } else {
-            warn!("No RPC channel available for session: {}", session.id);
-        }
-
-        Ok(())
     }
 }

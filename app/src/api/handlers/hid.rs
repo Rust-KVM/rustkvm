@@ -185,7 +185,18 @@ pub async fn set_keyboard_layout(params: KeyboardLayoutParams) -> Result<Value> 
 
 #[derive(Deserialize)]
 pub struct KeyboardMacrosParams {
-    pub macros: Vec<serde_json::Value>,
+    pub macros: Vec<KeyboardMacroParams>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardMacroParams {
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    pub sort_order: Option<u32>,
+    #[serde(default)]
+    pub steps: Vec<crate::config::KeyboardMacroStep>,
 }
 
 pub async fn get_keyboard_macros() -> Result<Vec<crate::config::KeyboardMacro>> {
@@ -200,80 +211,14 @@ pub async fn set_keyboard_macros(params: KeyboardMacrosParams) -> Result<serde_j
     }
 
     let mut new_macros = Vec::with_capacity(params.macros.len());
-    for (i, macro_value) in params.macros.into_iter().enumerate() {
-        let macro_obj: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_value(macro_value)
-                .map_err(|e| anyhow::anyhow!("invalid macro at index {}: {}", i, e))?;
-
-        let id =
-            macro_obj.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(
-                || {
-                    format!(
-                        "macro-{}",
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos())
-                            .unwrap_or(0)
-                    )
-                },
-            );
-
-        let name = macro_obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-
-        let sort_order = macro_obj
-            .get("sortOrder")
-            .and_then(|v| v.as_u64())
-            .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or((i + 1) as u32);
-
-        let mut steps = Vec::new();
-        if let Some(steps_array) = macro_obj.get("steps").and_then(|v| v.as_array()) {
-            if steps_array.is_empty() {
-                anyhow::bail!("macro at index {} must have at least one step", i);
-            }
-            for step_value in steps_array.iter() {
-                let step_obj = match step_value.as_object() {
-                    Some(obj) => obj,
-                    None => continue,
-                };
-
-                let mut step = crate::config::KeyboardMacroStep {
-                    keys: Vec::new(),
-                    modifiers: Vec::new(),
-                    delay: 0,
-                };
-
-                if let Some(keys_array) = step_obj.get("keys").and_then(|v| v.as_array()) {
-                    for key_value in keys_array {
-                        if let Some(key_str) = key_value.as_str() {
-                            step.keys.push(key_str.to_string());
-                        }
-                    }
-                }
-
-                if let Some(mods_array) = step_obj.get("modifiers").and_then(|v| v.as_array()) {
-                    for mod_value in mods_array {
-                        if let Some(mod_str) = mod_value.as_str() {
-                            step.modifiers.push(mod_str.to_string());
-                        }
-                    }
-                }
-
-                if let Some(delay_value) = step_obj.get("delay").and_then(|v| v.as_u64()) {
-                    step.delay = delay_value as u32;
-                }
-
-                steps.push(step);
-            }
-        }
-
-        let mut macro_item =
-            crate::config::KeyboardMacro { id, name, steps, sort_order: Some(sort_order) };
-
-        if let Err(e) = macro_item.validate() {
-            anyhow::bail!("invalid macro at index {}: {}", i, e);
-        }
-
+    for (i, params) in params.macros.into_iter().enumerate() {
+        let mut macro_item = crate::config::KeyboardMacro {
+            id: params.id.unwrap_or_else(|| format!("macro-{}", uuid::Uuid::new_v4())),
+            name: params.name,
+            steps: params.steps,
+            sort_order: Some(params.sort_order.unwrap_or(i as u32 + 1)),
+        };
+        macro_item.validate().map_err(|e| anyhow!("invalid macro at index {i}: {e}"))?;
         new_macros.push(macro_item);
     }
 

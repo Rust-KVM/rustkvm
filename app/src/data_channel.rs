@@ -6,47 +6,12 @@ use tracing::{debug, info, warn};
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 
-use crate::api::{JsonRpcProcessor, default_registry};
+use crate::api::{CallQueue, JsonRpcResponse, default_registry};
 use crate::hardware::usb::storage::{
     append_upload_data, complete_upload, get_upload_progress, set_webrtc_read_handler,
 };
 use crate::remote_mount;
 use crate::session::Session;
-
-#[tracing::instrument(skip_all, fields(session = %session.id))]
-pub async fn handle_rpc_message(msg: DataChannelMessage, session: &Session) {
-    debug!("Received RPC message: {} bytes", msg.data.len());
-
-    let processor = JsonRpcProcessor::new(default_registry());
-    processor.handle_message(msg, session).await;
-}
-
-pub async fn handle_serial_channel(channel: Arc<RTCDataChannel>) {
-    let label = channel.label().to_string();
-    info!("Serial data channel '{}' established", label);
-
-    channel.on_message(Box::new(move |msg: DataChannelMessage| {
-        Box::pin(async move {
-            handle_serial_message(msg).await;
-        })
-    }));
-
-    channel.on_open(Box::new(move || {
-        Box::pin(async move {
-            info!("Serial channel opened");
-        })
-    }));
-
-    channel.on_close(Box::new(move || {
-        Box::pin(async move {
-            info!("Serial channel closed");
-        })
-    }));
-}
-
-async fn handle_serial_message(msg: DataChannelMessage) {
-    debug!("Received serial data: {} bytes", msg.data.len());
-}
 
 const CDC_ACM_DEVICE_PATH: &str = "/dev/ttyGS0";
 
@@ -221,10 +186,6 @@ pub async fn route_data_channel(channel: Arc<RTCDataChannel>, session: &Session)
             info!("Setting up terminal data channel");
             crate::terminal::attach(&channel);
         }
-        "serial" => {
-            info!("Setting up serial data channel");
-            handle_serial_channel(channel).await;
-        }
         "cdcacm" => {
             info!("Setting up CDC-ACM data channel");
             handle_cdcacm_channel(channel).await;
@@ -248,19 +209,25 @@ pub async fn route_data_channel(channel: Arc<RTCDataChannel>, session: &Session)
 }
 
 async fn setup_rpc_channel(channel: Arc<RTCDataChannel>, session: &Session) {
-    let session_id = session.id.clone();
-    let rpc_channel = channel.clone();
+    crate::webrtc::store_rpc_channel(session.id.clone(), channel.clone());
 
-    crate::webrtc::store_rpc_channel(session_id.clone(), rpc_channel.clone());
+    // Weak: the channel owns the queue, so a strong reference would keep every
+    // ended session's channel alive.
+    let rpc_channel = Arc::downgrade(&channel);
+    let queue = Arc::new(CallQueue::new(default_registry(), move |response| {
+        let rpc_channel = rpc_channel.upgrade();
+        Box::pin(async move {
+            if let Some(channel) = rpc_channel
+                && let Err(e) = send_rpc_response(&channel, &response).await
+            {
+                warn!("Failed to send RPC response: {e}");
+            }
+        })
+    }));
 
     channel.on_message(Box::new(move |msg: DataChannelMessage| {
-        let session_id = session_id.clone();
-        let rpc_channel = rpc_channel.clone();
-        Box::pin(async move {
-            let mut session_with_rpc = Session::new(session_id);
-            session_with_rpc.rpc_channel = Some(rpc_channel);
-            handle_rpc_message(msg, &session_with_rpc).await;
-        })
+        let queue = queue.clone();
+        Box::pin(async move { queue.push(&msg.data).await })
     }));
 
     channel.on_open(Box::new(move || {
@@ -277,6 +244,14 @@ async fn setup_rpc_channel(channel: Arc<RTCDataChannel>, session: &Session) {
             crate::webrtc::on_active_sessions_changed().await;
         })
     }));
+}
+
+async fn send_rpc_response(
+    channel: &RTCDataChannel,
+    response: &JsonRpcResponse,
+) -> anyhow::Result<()> {
+    channel.send_text(serde_json::to_string(response)?).await?;
+    Ok(())
 }
 
 async fn setup_disk_channel(channel: Arc<RTCDataChannel>, session: &Session) {

@@ -4,7 +4,6 @@ checkMountUrl
 checkPublicIPAddresses
 checkUpdateComponents
 createApiToken
-deleteSerialCommandHistory
 deleteStorageFile
 deregisterDevice
 emitTestLog
@@ -44,8 +43,6 @@ getNetworkState
 getPublicIPAddresses
 getRecentLogs
 getSSHKeyState
-getSerialCommandHistory
-getSerialSettings
 getStorageSpace
 getStreamQualityFactor
 getTLSState
@@ -82,7 +79,6 @@ resetConfig
 restartVideoPipeline
 revokeApiToken
 rpcMountBuiltInImage
-sendCustomCommand
 sendWOLMagicPacket
 setATXPowerAction
 setActiveExtension
@@ -107,8 +103,6 @@ setMqttSettings
 setNetworkIpAddress
 setNetworkSettings
 setSSHKeyState
-setSerialCommandHistory
-setSerialSettings
 setStreamQualityFactor
 setTLSState
 setUsbConfig

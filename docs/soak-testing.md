@@ -60,7 +60,7 @@ All workers run concurrently, one thread each.
 | mcp | 0.5 s | `initialize`, `tools/list`, `get_health`, `get_logs`, `screenshot`, `mouse_move`, `type_text`, `press_combo`, `get_atx_state`, `get_dc_power_state`, `list_rpc_methods`, `rpc_call(getVideoState)` |
 | ocr | 5 s | Rotates `readScreenText`, `findScreenText`, `waitScreenStable`, `waitForText` (absent text), MCP `read_screen_text` / `find_text`, `readScreenText` with `detail=full` |
 | screenshot | 2 s | `GET /device/screenshot` |
-| settings | 10 s | Writes back the current jiggler config, keyboard layout, quality, macros, WOL list, log level, video sleep and serial history; toggles `setJigglerState` |
+| settings | 10 s | Writes back the current jiggler config, keyboard layout, quality, macros, WOL list, log level and video sleep; toggles `setJigglerState` |
 | burst | 10 min | 8 concurrent clients hammer read-only methods for 60 s (`ping`, `getHealth`, `getVideoState`, `getUSBState`, `getKeyboardLedState`, `getNetworkState`, `getVirtualMediaState`) |
 | macro | 2 min | `executeKeyboardMacro` (KeyA/Backspace ×5); every other run is followed by `cancelKeyboardMacro` |
 | media | 10 min | `mountBuiltInImage(netboot.xyz)`, read state after 20 s, `unmountImage` |
@@ -212,4 +212,4 @@ The run also changes the device:
 
 - **Config:** setters that write back the current value persist implicit defaults (`edid_string`, `tls_mode`). Diff `config.toml` against `config.toml.bak.pre-soak`.
 - **Mass storage mode:** left at `cdrom` after ISO mounts. Restore the previous value with `setMassStorageMode`.
-- **New files under `/userdata/rustkvm`:** `mqtt-config.toml`, `serialCommandHistory.json`, and `images/netboot.xyz-multiarch.iso`.
+- **New files under `/userdata/rustkvm`:** `mqtt-config.toml` and `images/netboot.xyz-multiarch.iso`.
