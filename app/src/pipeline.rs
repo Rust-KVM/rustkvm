@@ -90,6 +90,15 @@ impl VideoConfig {
             fps: args.video_fps.max(1),
         }
     }
+
+    /// This configuration with its bitrates scaled by the viewer's stream
+    /// quality factor; 1.0 leaves them as configured.
+    pub fn with_stream_quality(mut self, factor: f64) -> Self {
+        let q = factor.clamp(0.1, 1.0);
+        self.bitrate = (f64::from(self.bitrate) * q).round() as u32;
+        self.max_bitrate = (f64::from(self.max_bitrate) * q).round() as u32;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
