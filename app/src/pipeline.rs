@@ -207,6 +207,9 @@ impl VideoPipeline {
 
         let queue = gst::ElementFactory::make("queue")
             .property("max-size-buffers", 2u32)
+            // The default byte limit (10 MiB) is less than one 4K NV12 frame.
+            .property("max-size-bytes", 0u32)
+            .property("max-size-time", 0u64)
             .property_from_str("leaky", "downstream")
             .build()
             .context("Failed to create queue")?;
