@@ -11,6 +11,7 @@ use crate::tls;
 
 mod auth;
 mod device;
+pub mod origin_guard;
 mod pprof;
 mod ratelimit;
 mod routes;
@@ -37,6 +38,7 @@ pub async fn init() -> Result<JoinHandle<()>> {
 
     let app = Router::new()
         .hoop(routes::security_headers_hoop)
+        .hoop(origin_guard::origin_guard_hoop)
         .push(Router::with_path("/robots.txt").get(device::handle_robots_txt))
         .push(routes::init_protected_routes().await?)
         .push(routes::init_public_routes().await?)

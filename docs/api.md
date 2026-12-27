@@ -18,12 +18,24 @@ pass `-k` to `curl` or trust the certificate explicitly.
 
 | Mode | How a request is authorised |
 | --- | --- |
-| `noPassword` | Every request is allowed. |
+| `noPassword` | Every request is allowed, except [from other websites](#requests-from-other-websites). |
 | `password` | The `authToken` cookie from `POST /auth/login-local`, **or** an `Authorization: Bearer <token>` header carrying an API token. |
 
 On a fresh device `local_auth_mode` is empty and `/device/status` returns
 `{"isSetup": false}`; the web UI then shows the setup wizard (`POST /device/setup`).
 Failed logins are rate-limited with exponential backoff.
+
+### Requests from other websites
+
+A browser page of another site cannot change state on the device or open its signaling
+WebSocket: such requests get `403`. The check uses the `Sec-Fetch-Site` and `Origin`
+headers, which only browsers send, so `curl`, scripts and MCP clients need no change.
+
+While no password is set (`noPassword` mode or before setup), the device also answers
+only to names that cannot be pointed at it from outside: IP addresses, single-label
+names, `.local`, `.lan`, `.home`, `.internal`, `.localdomain`, `.home.arpa`, `.ts.net`,
+and the configured hostname and domain. To use another name, such as a public domain on
+a reverse proxy, set a password. A request with a valid API token passes both checks.
 
 ### API tokens
 
